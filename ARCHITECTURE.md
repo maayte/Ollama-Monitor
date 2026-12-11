@@ -1,8 +1,10 @@
 # Architecture
 
+This document describes the code in this fork. The proxy, parser, database, pricing and terminal UI come from [upstream](https://github.com/Ward-Software-Defined-Systems/Ollama-Monitor); the desktop app (`src-tauri`), the in-flight registry and the macmon/IOKit telemetry back ends are this fork's additions.
+
 ## Goal
 
-A single Rust core that sits in front of a local Ollama as an HTTP reverse proxy, records per-request inference stats from the responses passing through, and shows them, with hypothetical frontier-API costs and hardware telemetry, in one of two front ends built on the same library: a terminal UI and a native macOS desktop app (Tauri). It is an active proxy, byte-transparent for responses, with exactly one request rewrite (see [Request body rewrite](#request-body-rewrite-openai-compatible-only)). No daemon and no frontier API calls: the only network peer is the Ollama at `--ollama-url`.
+A single Rust core that sits in front of a local Ollama as an HTTP reverse proxy, records per-request inference stats from the responses passing through, and shows them, with hypothetical frontier-API costs (terminal only) and hardware telemetry, in one of two front ends built on the same library: a terminal UI and a native macOS desktop app (Tauri). It is an active proxy, byte-transparent for responses, with exactly one request rewrite (see [Request body rewrite](#request-body-rewrite-openai-compatible-only)). No daemon and no frontier API calls: the only network peer is the Ollama at `--ollama-url`.
 
 ## Process model
 

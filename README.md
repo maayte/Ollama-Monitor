@@ -1,18 +1,29 @@
-# Ollama-Monitor
+# Ollama Monitor
 
-A dashboard for [Ollama](https://ollama.com) on macOS and Linux, as a terminal UI and a native macOS desktop app built on the same core. It sits in front of your local Ollama as a transparent proxy and shows each chat and completion request's tokens, time to first token and throughput, what the same tokens would have cost on frontier APIs, and live hardware telemetry (Apple Silicon GPU on macOS, NVIDIA GPU on Linux).
+A native macOS app and a terminal dashboard for [Ollama](https://ollama.com), built on one shared core. It sits in front of your local Ollama as a transparent proxy and shows each chat and completion request's tokens, time to first token and throughput, plus live hardware telemetry (Apple Silicon GPU on macOS, NVIDIA GPU on Linux).
 
-![Ollama-Monitor running in a terminal](assets/Ollama-Monitor.png)
+![The desktop app: live feed with two requests still streaming, rolling metrics, hardware and per-model panels](assets/desktop-dashboard.png)
+
+## This fork
+
+Forked from [Ward-Software-Defined-Systems/Ollama-Monitor](https://github.com/Ward-Software-Defined-Systems/Ollama-Monitor). The proxy, parser, database and terminal dashboard originate there; this fork split that code into a library both front ends share, so the app reuses the same proxy, parser, schema and service layer instead of reimplementing them. On top of that it adds:
+
+- **A native macOS app** (`src-tauri`): Tauri 2 with the system web view and a static vanilla-JS UI — no bundler, no npm runtime dependencies. Ships as `.app` and `.dmg`.
+- **Unprivileged telemetry on macOS** through [`macmon`](https://github.com/vladkens/macmon): GPU residency, GPU/CPU/chip power, temperatures and the Neural Engine without sudo (upstream asks for a sudo password).
+- **Requests while they are still running** in the desktop feed, so a long prompt — minutes to first token is normal for a big one — doesn't look like an idle dashboard.
+- **A dashboard built for a window**: both columns fill the height, a per-model session panel with compact columns, and no hypothetical-cost panel in the app (the terminal keeps it).
+
+The terminal dashboard and headless mode behave as upstream, down to its screen-snapshot tests.
 
 ## Features
 
 - **Live request feed**: the latest requests (up to 30, as many as fit, newest first) with completion time, model, prompt and generated tokens, time to first token, tokens per second and stop reason. A `~` marks counts that had to be estimated (see [Capture accuracy](#capture-accuracy)). A request that fails is a red row: `failed (HTTP 429)` when Ollama (or ollama.com, for a `:cloud` model) answered with an error status, `proxy (HTTP 502)` when the proxy answered itself, usually because Ollama wasn't reachable. Failed requests don't count in the rolling metrics, cost or lifetime totals.
-- **Models**: every installed model, local and `:cloud`, with its type, format, quantization, context length and state, sorted loaded, then cloud, then not-loaded. The panel has room for three rows, so on a machine with many models the loaded ones come first. `▸` marks the model the last request went to.
+- **Models** (terminal dashboard): every installed model, local and `:cloud`, with its type, format, quantization, context length and state, sorted loaded, then cloud, then not-loaded. The panel has room for three rows, so on a machine with many models the loaded ones come first. `▸` marks the model the last request went to.
 - **Rolling metrics**: requests, tokens, mean and p95 tokens per second, and mean time to first token over the last 1, 5 and 15 minutes and the whole session.
 - **Hypothetical cost** (terminal dashboard): your session's token counts priced at list rates for Claude Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 and Gemini 3.1 Pro. The desktop app leaves this panel out.
 - **Hardware**: system CPU and memory, CPU and memory of Ollama's processes (the app, the server and its model runners), and GPU telemetry: GPU residency, GPU/CPU/chip power and temperatures on macOS (unprivileged with `macmon`, see below), GPU utilization and VRAM in use on Linux with an NVIDIA GPU.
 - **History**: lifetime request and token totals across sessions, kept in a local SQLite database along with every failed request's status.
-- **Desktop app (macOS)**: the same dashboard in a native window — live feed, rolling metrics, hardware and a per-model breakdown — plus a **History view** over everything the database has stored (daily/weekly charts, per-model totals, session list, CSV export), a menu-bar item with live tok/s, pause/reset from the tray, settings (endpoints, launch at login, failure notifications) and native notifications for failed requests. Requests still running appear as live rows above the feed (elapsed time, streamed tokens, live time to first token and decode rate), so a long prompt — minutes to first token is normal for a big one — doesn't look like an idle dashboard. It runs without sudo: with [`macmon`](https://github.com/vladkens/macmon) installed it shows GPU residency, GPU/CPU/chip power, temperatures and the Neural Engine from macmon; otherwise GPU utilisation and GPU memory come from IOKit and the ANE figure is `n/a`.
+- **Desktop app (macOS)**: the same dashboard in a native window — live feed, rolling metrics, hardware and a per-model breakdown — plus a **History** view over everything the database has stored (daily/weekly charts, per-model totals, session list, CSV export), a **Models** table (search, size, memory in use, unload countdown), **Settings** (endpoints, launch at login, failure notifications), a menu-bar item with live tok/s, pause/reset from the tray, and native notifications for failed requests. Requests still running appear as live rows above the feed (elapsed time, streamed tokens, live time to first token and decode rate), so a long prompt — minutes to first token is normal for a big one — doesn't look like an idle dashboard. It runs without sudo: with [`macmon`](https://github.com/vladkens/macmon) installed it shows GPU residency, GPU/CPU/chip power, temperatures and the Neural Engine from macmon; otherwise GPU utilisation and GPU memory come from IOKit and the ANE figure is `n/a`.
 
 ## How it works
 
@@ -35,10 +46,11 @@ It also polls Ollama's `/api/version`, `/api/tags` and `/api/ps` every 2 seconds
 
 ## Requirements
 
-- macOS or Linux (developed on Ubuntu x86_64).
+- Ollama running (the desktop app, `ollama serve` or the Linux systemd service), by default on port 11434.
+- The terminal dashboard builds and runs on macOS and Linux.
   - macOS: Apple Silicon is recommended. With [`macmon`](https://github.com/vladkens/macmon) installed the GPU figures need no sudo; without it the terminal app asks for sudo (`powermetrics`) and the desktop app falls back to IOKit.
   - Linux: the GPU figures come from `nvidia-smi`, so they need the NVIDIA driver; with other GPUs they show `n/a`. Building needs a C compiler (`sudo apt install build-essential` on Ubuntu) for the bundled SQLite.
-- Ollama running (the desktop app, `ollama serve` or the Linux systemd service), by default on port 11434.
+- The desktop app needs macOS 12 or newer.
 - Rust 1.94 or newer, to build.
 - Node.js (for the Tauri CLI), to build the desktop app.
 - Optional on macOS: [`macmon`](https://github.com/vladkens/macmon) (`brew install macmon`). When present, the GPU figures come from it unprivileged and the terminal app skips its sudo prompt; without it the terminal app asks for sudo (powermetrics) and the desktop app falls back to IOKit.
@@ -67,6 +79,8 @@ The first build compiles the GUI's dependencies and takes a few minutes. The app
 ollama-monitor                 # terminal dashboard
 ollama-monitor --no-tui        # headless: one line per request on stderr
 ```
+
+![The terminal dashboard](assets/Ollama-Monitor.png)
 
 Or launch **Ollama Monitor.app** from `target/release/bundle/macos/` (or the .dmg). It starts the same proxy on `:11435` and shows the dashboard in a window; closing the window keeps it running in the menu bar, and quitting stops the proxy too. Its Settings pane changes the endpoints (the proxy restarts with them), and the History view charts everything the database has stored — export it as CSV from there.
 
@@ -196,7 +210,7 @@ cargo test live_macmon -- --ignored --nocapture   # one real macmon reading (mac
 
 The desktop UI has a mock harness for browser-side checks: `open src-tauri/ui-test/mock.html` loads the real `app.js` with stubbed Tauri APIs and fixed data (refresh it after UI edits; it never ships in the bundle). `cargo clippy` also covers `src-tauri`.
 
-GitLab CI ([`.gitlab-ci.yml`](.gitlab-ci.yml)) runs the same checks on Linux; both GPU backends compile and test on every platform. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module layout, data flow and design decisions, including how the two front ends share one core ([Front ends](ARCHITECTURE.md#front-ends-terminal-and-desktop)).
+GitLab CI ([`.gitlab-ci.yml`](.gitlab-ci.yml)) is inherited from upstream and does not run on this fork; run the commands above, or add a workflow for your own CI. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module layout, data flow and design decisions, including how the two front ends share one core ([Front ends](ARCHITECTURE.md#front-ends-terminal-and-desktop)).
 
 Ollama-Monitor shares its dashboard with [LMS-Monitor](https://github.com/Ward-Software-Defined-Systems/LMS-Monitor), a sibling project for LM Studio.
 
