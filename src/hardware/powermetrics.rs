@@ -85,6 +85,7 @@ impl State {
             gpu_util_pct: self.gpu_util_pct,
             gpu_mem_used_bytes: None,
             ane_power_mw: self.ane_power_mw,
+            ..Default::default()
         }
     }
 }

@@ -21,6 +21,12 @@ pub struct ModelInfo {
     pub max_context_length: Option<u64>,
     /// "loaded" (resident per `/api/ps`), "cloud" (runs on ollama.com), or "not-loaded".
     pub state: String,
+    /// Download size in bytes from `/api/tags`; a `:cloud` stub is a few hundred bytes.
+    pub size_bytes: Option<u64>,
+    /// Resident bytes from `/api/ps` `size_vram` (unified memory on Apple Silicon).
+    pub vram_bytes: Option<u64>,
+    /// `/api/ps` `expires_at`: when an idle model is unloaded.
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +48,8 @@ pub struct TagModel {
     pub name: String,
     pub model: String,
     pub remote_host: Option<String>,
+    pub size: Option<u64>,
+    pub digest: Option<String>,
     pub details: Option<ModelDetails>,
     pub capabilities: Option<Vec<String>>,
 }
@@ -61,6 +69,9 @@ pub struct ModelDetails {
 pub struct LoadedModel {
     pub name: String,
     pub model: String,
+    pub size: Option<u64>,
+    pub size_vram: Option<u64>,
+    pub expires_at: Option<String>,
     pub details: Option<ModelDetails>,
     /// Allocated (not max) context; top-level here, unlike `/api/tags`.
     pub context_length: Option<u64>,
@@ -223,6 +234,9 @@ pub fn merge_models(tags: Vec<TagModel>, ps: Vec<LoadedModel>) -> Vec<ModelInfo>
         let resident_details = resident.and_then(|p| p.details.as_ref());
 
         rows.push(ModelInfo {
+            size_bytes: tag.size.or_else(|| resident.and_then(|p| p.size)),
+            vram_bytes: resident.and_then(|p| p.size_vram),
+            expires_at: resident.and_then(|p| p.expires_at.clone()),
             kind: kind_from_capabilities(tag.capabilities.as_deref()),
             compatibility_type: if cloud {
                 Some("cloud".into())
@@ -256,6 +270,9 @@ pub fn merge_models(tags: Vec<TagModel>, ps: Vec<LoadedModel>) -> Vec<ModelInfo>
         let cloud = is_cloud(&id, None);
         let details = p.details.as_ref();
         rows.push(ModelInfo {
+            size_bytes: p.size,
+            vram_bytes: p.size_vram,
+            expires_at: p.expires_at.clone(),
             kind: None,
             compatibility_type: if cloud {
                 Some("cloud".into())
@@ -380,6 +397,8 @@ mod tests {
             name: name.into(),
             model: name.into(),
             remote_host: None,
+            size: None,
+            digest: None,
             details: Some(ModelDetails {
                 format: Some(format.into()),
                 quantization_level: Some(quant.into()),
@@ -397,6 +416,9 @@ mod tests {
             quantization: None,
             max_context_length: None,
             state: state.into(),
+            size_bytes: None,
+            vram_bytes: None,
+            expires_at: None,
         }
     }
 
@@ -472,6 +494,10 @@ mod tests {
                 quantization: Some("FP8".into()),
                 max_context_length: Some(1_048_576),
                 state: "cloud".into(),
+                // The fixture's cloud stub is a 323-byte manifest pointer.
+                size_bytes: Some(323),
+                vram_bytes: None,
+                expires_at: None,
             }]
         );
     }
@@ -546,6 +572,9 @@ mod tests {
                 quantization: Some("Q4_K_M".into()),
                 max_context_length: Some(4096),
                 state: "loaded".into(),
+                size_bytes: Some(9_777_740_832),
+                vram_bytes: Some(9_777_740_832),
+                expires_at: Some("2026-05-05T11:30:08.827526-07:00".into()),
             }]
         );
     }

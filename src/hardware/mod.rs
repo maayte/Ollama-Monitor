@@ -20,19 +20,18 @@ use std::time::Duration;
 
 use sysinfo::{ProcessRefreshKind, RefreshKind, System, UpdateKind};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Child;
+use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc, watch};
 use tracing::{debug, trace, warn};
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macmon;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod macos_gpu;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod nvidia_smi;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod powermetrics;
-
-#[cfg(not(target_os = "macos"))]
-use nvidia_smi as telemetry;
-#[cfg(target_os = "macos")]
-use powermetrics as telemetry;
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(2000);
 
@@ -75,12 +74,50 @@ pub struct HardwareSnapshot {
     pub ollama_cpu_percent: f32,
     pub ollama_rss_bytes: u64,
     /// macOS: powermetrics GPU HW active residency. Linux: nvidia-smi `utilization.gpu`,
-    /// the busiest NVIDIA GPU's.
+    /// the busiest NVIDIA GPU's. Without powermetrics (or the child gone) macOS falls back
+    /// to IOKit's `Device Utilization %`, which needs no privilege.
     pub gpu_util_pct: Option<f32>,
-    /// Linux only: nvidia-smi `memory.used`, summed across NVIDIA GPUs.
+    /// Linux: nvidia-smi `memory.used`, summed across NVIDIA GPUs. macOS: IOKit
+    /// `In use system memory`, the GPU's wired unified-memory share (or macmon's
+    /// `gpu_mem_in_use`).
     pub gpu_mem_used_bytes: Option<u64>,
-    /// macOS only: powermetrics `ANE Power`.
+    /// macOS only: the chip name from IOKit, e.g. `Apple M4 Max`.
+    pub gpu_name: Option<String>,
+    /// macOS only: powermetrics `ANE Power`, or macmon's `ane_power`.
     pub ane_power_mw: Option<f32>,
+    /// macOS only, macmon: GPU / CPU / whole-chip power in watts.
+    pub gpu_power_w: Option<f32>,
+    pub cpu_power_w: Option<f32>,
+    pub sys_power_w: Option<f32>,
+    /// macOS only, macmon: average CPU / GPU temperatures in °C.
+    pub gpu_temp_c: Option<f32>,
+    pub cpu_temp_c: Option<f32>,
+}
+
+impl HardwareSnapshot {
+    /// Whether macmon provides the telemetry: the terminal front end uses this to skip its
+    /// sudo prompt (macmon needs no privilege and reports more).
+    pub fn macmon_available() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            macmon::available()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+}
+
+/// Whether the sampler may start the platform's privileged telemetry child.
+///
+/// The terminal dashboard primes sudo before entering raw mode and passes `Privileged`.
+/// The desktop app cannot prompt on a terminal, so it passes `Off`: on macOS the IOKit
+/// readings still give GPU utilisation and GPU memory, only ANE power stays `n/a`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryMode {
+    Off,
+    Privileged,
 }
 
 /// The telemetry child's most recent readings. Reset to default when it exits.
@@ -89,19 +126,39 @@ pub struct Telemetry {
     pub gpu_util_pct: Option<f32>,
     pub gpu_mem_used_bytes: Option<u64>,
     pub ane_power_mw: Option<f32>,
+    /// macmon only: GPU, CPU and whole-chip power in watts, and average CPU/GPU
+    /// temperatures in °C. `None` on backends that don't measure them.
+    pub gpu_power_w: Option<f32>,
+    pub cpu_power_w: Option<f32>,
+    pub sys_power_w: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub cpu_temp_c: Option<f32>,
 }
 
 /// Whatever the telemetry backend needs done before the TUI enters raw mode: on macOS the
-/// `sudo -v` password prompt, which needs a cooked terminal; on Linux nothing.
+/// `sudo -v` password prompt for the powermetrics fallback (skipped when macmon is
+/// installed, which needs no privilege); on Linux nothing.
 pub fn prime() {
-    telemetry::prime();
+    #[cfg(target_os = "macos")]
+    powermetrics::prime();
+    #[cfg(not(target_os = "macos"))]
+    nvidia_smi::prime();
 }
 
-pub async fn sample(tx: mpsc::Sender<HardwareSnapshot>, mut shutdown_rx: watch::Receiver<bool>) {
+pub async fn sample(
+    tx: mpsc::Sender<HardwareSnapshot>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    mode: TelemetryMode,
+) {
     let last = Arc::new(Mutex::new(Telemetry::default()));
 
-    // Spawn the telemetry child in the background; its reader task updates `last`.
-    let child = spawn_telemetry(last.clone(), shutdown_rx.clone());
+    // Spawn the telemetry child in the background; its reader task updates `last`. On
+    // macOS macmon, when installed, is preferred regardless of the mode: it reports the
+    // same active-residency metric as powermetrics plus power and temperatures, without
+    // sudo. The privileged child is only started when macmon is absent.
+    let backend = choose_telemetry(mode);
+    let child =
+        backend.and_then(|backend| spawn_telemetry(backend, last.clone(), shutdown_rx.clone()));
 
     let mut sys = System::new_with_specifics(
         RefreshKind::nothing()
@@ -121,10 +178,30 @@ pub async fn sample(tx: mpsc::Sender<HardwareSnapshot>, mut shutdown_rx: watch::
 
         let mut snap = collect_sysinfo(&sys);
 
+        // IOKit needs no privilege and is cheap enough to run every tick. The privileged
+        // child, when running, overrides the utilisation with active residency.
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(gpu) = macos_gpu::read() {
+                snap.gpu_name = gpu.model;
+                snap.gpu_mem_used_bytes = gpu.mem_used_bytes;
+                snap.gpu_util_pct = gpu.util_pct;
+            }
+        }
+
         let telemetry = *last.lock().await;
-        snap.gpu_util_pct = telemetry.gpu_util_pct;
-        snap.gpu_mem_used_bytes = telemetry.gpu_mem_used_bytes;
+        if telemetry.gpu_util_pct.is_some() {
+            snap.gpu_util_pct = telemetry.gpu_util_pct;
+        }
+        if telemetry.gpu_mem_used_bytes.is_some() {
+            snap.gpu_mem_used_bytes = telemetry.gpu_mem_used_bytes;
+        }
         snap.ane_power_mw = telemetry.ane_power_mw;
+        snap.gpu_power_w = telemetry.gpu_power_w;
+        snap.cpu_power_w = telemetry.cpu_power_w;
+        snap.sys_power_w = telemetry.sys_power_w;
+        snap.gpu_temp_c = telemetry.gpu_temp_c;
+        snap.cpu_temp_c = telemetry.cpu_temp_c;
 
         if tx.send(snap).await.is_err() {
             debug!("hardware channel closed; sampler exiting");
@@ -197,7 +274,105 @@ fn collect_sysinfo(sys: &System) -> HardwareSnapshot {
         ollama_rss_bytes: ollama_rss,
         gpu_util_pct: None,
         gpu_mem_used_bytes: None,
+        gpu_name: None,
         ane_power_mw: None,
+        gpu_power_w: None,
+        cpu_power_w: None,
+        sys_power_w: None,
+        gpu_temp_c: None,
+        cpu_temp_c: None,
+    }
+}
+
+/// Which telemetry child to run, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TelemetryBackend {
+    /// macOS: `macmon pipe` — unprivileged, covers utilisation, ANE and power/temps.
+    #[cfg(target_os = "macos")]
+    Macmon,
+    /// macOS: `sudo -n powermetrics` — the fallback when macmon is absent.
+    #[cfg(target_os = "macos")]
+    Powermetrics,
+    /// Linux: `nvidia-smi` loop mode.
+    #[cfg(not(target_os = "macos"))]
+    NvidiaSmi,
+}
+
+fn choose_telemetry(mode: TelemetryMode) -> Option<TelemetryBackend> {
+    #[cfg(target_os = "macos")]
+    {
+        if macmon::available() {
+            Some(TelemetryBackend::Macmon)
+        } else if mode == TelemetryMode::Privileged {
+            Some(TelemetryBackend::Powermetrics)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        (mode == TelemetryMode::Privileged).then_some(TelemetryBackend::NvidiaSmi)
+    }
+}
+
+/// The backend's parser state, boxed behind one interface for the reader loop.
+#[derive(Default)]
+enum TelemetryState {
+    #[default]
+    None,
+    #[cfg(target_os = "macos")]
+    Macmon(macmon::State),
+    #[cfg(target_os = "macos")]
+    Powermetrics(powermetrics::State),
+    #[cfg(not(target_os = "macos"))]
+    NvidiaSmi(nvidia_smi::State),
+}
+
+impl TelemetryState {
+    fn apply_line(&mut self, line: &str) -> bool {
+        match self {
+            TelemetryState::None => false,
+            #[cfg(target_os = "macos")]
+            TelemetryState::Macmon(s) => s.apply_line(line),
+            #[cfg(target_os = "macos")]
+            TelemetryState::Powermetrics(s) => s.apply_line(line),
+            #[cfg(not(target_os = "macos"))]
+            TelemetryState::NvidiaSmi(s) => s.apply_line(line),
+        }
+    }
+
+    fn publish(&self) -> Telemetry {
+        match self {
+            TelemetryState::None => Telemetry::default(),
+            #[cfg(target_os = "macos")]
+            TelemetryState::Macmon(s) => s.publish(),
+            #[cfg(target_os = "macos")]
+            TelemetryState::Powermetrics(s) => s.publish(),
+            #[cfg(not(target_os = "macos"))]
+            TelemetryState::NvidiaSmi(s) => s.publish(),
+        }
+    }
+}
+
+fn backend_command(backend: TelemetryBackend) -> Command {
+    match backend {
+        #[cfg(target_os = "macos")]
+        TelemetryBackend::Macmon => macmon::command(),
+        #[cfg(target_os = "macos")]
+        TelemetryBackend::Powermetrics => powermetrics::command(),
+        #[cfg(not(target_os = "macos"))]
+        TelemetryBackend::NvidiaSmi => nvidia_smi::command(),
+    }
+}
+
+fn backend_program(backend: TelemetryBackend) -> &'static str {
+    match backend {
+        #[cfg(target_os = "macos")]
+        TelemetryBackend::Macmon => macmon::PROGRAM,
+        #[cfg(target_os = "macos")]
+        TelemetryBackend::Powermetrics => powermetrics::PROGRAM,
+        #[cfg(not(target_os = "macos"))]
+        TelemetryBackend::NvidiaSmi => nvidia_smi::PROGRAM,
     }
 }
 
@@ -221,19 +396,21 @@ fn is_ollama_process(p: &sysinfo::Process) -> bool {
     false
 }
 
-/// Starts the platform's telemetry child plus a task that parses its stdout into `last`.
-/// Returns `None`, with a warning, when it can't be started; the GPU figures then stay n/a.
+/// Starts the telemetry child plus a task that parses its stdout into `last`.
+/// Returns `None`, with a warning, when it can't be started; the GPU figures then fall
+/// back to the unprivileged sampling (IOKit on macOS) or stay n/a.
 fn spawn_telemetry(
+    backend: TelemetryBackend,
     last: Arc<Mutex<Telemetry>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Option<Child> {
-    let mut child = match telemetry::command().spawn() {
+    let program = backend_program(backend);
+    let mut child = match backend_command(backend).spawn() {
         Ok(c) => c,
         Err(err) => {
             warn!(
                 error = %err,
-                "spawn {} failed; GPU telemetry will be n/a",
-                telemetry::PROGRAM
+                "spawn {program} failed; GPU telemetry will be n/a"
             );
             return None;
         }
@@ -241,7 +418,16 @@ fn spawn_telemetry(
     let stdout = child.stdout.take()?;
 
     tokio::spawn(async move {
-        let mut state = telemetry::State::default();
+        let mut state = match backend {
+            #[cfg(target_os = "macos")]
+            TelemetryBackend::Macmon => TelemetryState::Macmon(macmon::State::default()),
+            #[cfg(target_os = "macos")]
+            TelemetryBackend::Powermetrics => {
+                TelemetryState::Powermetrics(powermetrics::State::default())
+            }
+            #[cfg(not(target_os = "macos"))]
+            TelemetryBackend::NvidiaSmi => TelemetryState::NvidiaSmi(nvidia_smi::State::default()),
+        };
         let mut reader = BufReader::new(stdout).lines();
         loop {
             tokio::select! {
@@ -252,7 +438,7 @@ fn spawn_telemetry(
                 line_res = reader.next_line() => {
                     match line_res {
                         Ok(Some(line)) => {
-                            trace!(line = %line, "{}", telemetry::PROGRAM);
+                            trace!(line = %line, "{program}");
                             if state.apply_line(&line) {
                                 *last.lock().await = state.publish();
                             }
@@ -262,8 +448,7 @@ fn spawn_telemetry(
                             // the shutdown flag reaches us; that's not worth a warning.
                             if !*shutdown_rx.borrow() {
                                 warn!(
-                                    "{} exited; GPU telemetry will show n/a",
-                                    telemetry::PROGRAM
+                                    "{program} exited; GPU telemetry will show n/a"
                                 );
                             }
                             *last.lock().await = Telemetry::default();
@@ -272,8 +457,7 @@ fn spawn_telemetry(
                         Err(err) => {
                             warn!(
                                 error = %err,
-                                "{} read failed; GPU telemetry will show n/a",
-                                telemetry::PROGRAM
+                                "{program} read failed; GPU telemetry will show n/a"
                             );
                             *last.lock().await = Telemetry::default();
                             return;
@@ -361,15 +545,17 @@ mod tests {
         assert!(snap.system_mem_available_bytes <= snap.system_mem_total_bytes);
     }
 
-    /// Both backends expose the same interface to `spawn_telemetry`, whichever one the
+    /// All backends expose the same interface to `spawn_telemetry`, whichever one the
     /// platform selects; an empty state must publish an empty reading.
     #[test]
-    fn both_backends_publish_defaults() {
+    fn all_backends_publish_defaults() {
         assert_eq!(
             powermetrics::State::default().publish(),
             Telemetry::default()
         );
         assert_eq!(nvidia_smi::State::default().publish(), Telemetry::default());
+        #[cfg(target_os = "macos")]
+        assert_eq!(macmon::State::default().publish(), Telemetry::default());
     }
 
     /// Real sysinfo sample without the telemetry child:

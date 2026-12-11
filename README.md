@@ -1,6 +1,6 @@
 # Ollama-Monitor
 
-A terminal dashboard for [Ollama](https://ollama.com) on macOS and Linux. It sits in front of your local Ollama as a transparent proxy and shows each chat and completion request's tokens, time to first token and throughput, what the same tokens would have cost on frontier APIs, and live hardware telemetry (Apple Silicon GPU and Neural Engine on macOS, NVIDIA GPU on Linux).
+A dashboard for [Ollama](https://ollama.com) on macOS and Linux, as a terminal UI and a native macOS desktop app built on the same core. It sits in front of your local Ollama as a transparent proxy and shows each chat and completion request's tokens, time to first token and throughput, what the same tokens would have cost on frontier APIs, and live hardware telemetry (Apple Silicon GPU on macOS, NVIDIA GPU on Linux).
 
 ![Ollama-Monitor running in a terminal](assets/Ollama-Monitor.png)
 
@@ -12,6 +12,7 @@ A terminal dashboard for [Ollama](https://ollama.com) on macOS and Linux. It sit
 - **Hypothetical cost**: your session's token counts priced at list rates for Claude Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 and Gemini 3.1 Pro.
 - **Hardware**: system CPU and memory, CPU and memory of Ollama's processes (the app, the server and its model runners), and GPU telemetry: GPU active residency and Neural Engine power on macOS, GPU utilization and VRAM in use on Linux with an NVIDIA GPU.
 - **History**: lifetime request and token totals across sessions, kept in a local SQLite database along with every failed request's status.
+- **Desktop app (macOS)**: the same dashboard in a native window — live feed, rolling metrics, cost, hardware and a per-model breakdown — plus a **History view** over everything the database has stored (daily/weekly charts, per-model totals, session list, CSV export), a menu-bar item with live tok/s, pause/reset from the tray, settings (endpoints, launch at login, failure notifications) and native notifications for failed requests. It runs without sudo: with [`macmon`](https://github.com/vladkens/macmon) installed it shows GPU residency, GPU/CPU/chip power, temperatures and the Neural Engine from macmon; otherwise GPU utilisation and GPU memory come from IOKit and the ANE figure is `n/a`.
 
 ## How it works
 
@@ -26,7 +27,7 @@ client ──▶ :11435 ollama-monitor ──▶ :11434 ollama
 
 Point your clients at the proxy's port instead of Ollama's. Responses pass through unchanged. So do requests, with one exception: for OpenAI-compatible requests that don't set `stream: false`, the proxy adds `stream_options.include_usage: true` so that Ollama reports token counts. Clients ignore the extra final chunk this produces. Requests sent straight to Ollama's own port aren't seen.
 
-It also polls Ollama's `/api/version`, `/api/tags` and `/api/ps` every 2 seconds for the model list. Hardware figures come from [`sysinfo`](https://crates.io/crates/sysinfo) and, for the GPU, from macOS's `powermetrics` (which needs sudo) or Linux's `nvidia-smi` (which doesn't).
+It also polls Ollama's `/api/version`, `/api/tags` and `/api/ps` every 2 seconds for the model list. Hardware figures come from [`sysinfo`](https://crates.io/crates/sysinfo) and, for the GPU, from macOS's [`macmon`](https://github.com/vladkens/macmon) if installed (unprivileged: GPU residency, ANE and chip power, temperatures), else `powermetrics` (which needs sudo) with IOKit's `ioreg` as the unprivileged fallback, or Linux's `nvidia-smi` (which doesn't need sudo).
 
 **Privacy:** the database stores only per-request metadata (model, token counts, timings, and for a failed request its endpoint and status code), never prompt or response text, and the monitor's log doesn't contain them either. Error messages are response text too: they go to the client and nowhere else. The monitor talks only to the Ollama server you point it at; the cost figures come from a pricing table compiled into the binary.
 
@@ -39,6 +40,8 @@ It also polls Ollama's `/api/version`, `/api/tags` and `/api/ps` every 2 seconds
   - Linux: the GPU figures come from `nvidia-smi`, so they need the NVIDIA driver; with other GPUs they show `n/a`. Building needs a C compiler (`sudo apt install build-essential` on Ubuntu) for the bundled SQLite.
 - Ollama running (the desktop app, `ollama serve` or the Linux systemd service), by default on port 11434.
 - Rust 1.94 or newer, to build.
+- Node.js (for the Tauri CLI), to build the desktop app.
+- Optional on macOS: [`macmon`](https://github.com/vladkens/macmon) (`brew install macmon`). When present, the GPU figures come from it unprivileged and the terminal app skips its sudo prompt; without it the terminal app asks for sudo (powermetrics) and the desktop app falls back to IOKit.
 
 ## Install
 
@@ -49,11 +52,23 @@ cargo build --release          # binary at target/release/ollama-monitor
 cargo install --path .         # or: put ollama-monitor on your PATH via ~/.cargo/bin
 ```
 
+For the desktop app (macOS):
+
+```sh
+npx @tauri-apps/cli@latest build   # Ollama Monitor.app + .dmg in target/release/bundle
+npx @tauri-apps/cli@latest dev     # or run it unpackaged during development
+```
+
+The first build compiles the GUI's dependencies and takes a few minutes. The app, the TUI and headless mode share one database, so switching between them loses nothing.
+
 ## Usage
 
 ```sh
-ollama-monitor
+ollama-monitor                 # terminal dashboard
+ollama-monitor --no-tui        # headless: one line per request on stderr
 ```
+
+Or launch **Ollama Monitor.app** from `target/release/bundle/macos/` (or the .dmg). It starts the same proxy on `:11435` and shows the dashboard in a window; closing the window keeps it running in the menu bar, and quitting stops the proxy too. Its Settings pane changes the endpoints (the proxy restarts with them), and the History view charts everything the database has stored — export it as CSV from there.
 
 Then point your clients at `http://127.0.0.1:11435` instead of Ollama's `:11434`:
 
@@ -61,7 +76,7 @@ Then point your clients at `http://127.0.0.1:11435` instead of Ollama's `:11434`
 curl http://localhost:11435/api/chat -d '{"model": "qwen3:14b", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-On macOS it asks for your sudo password at launch, used only to start `powermetrics` for the GPU and Neural Engine figures. Run it as your normal user, not under `sudo`, so the proxy never runs as root. If sudo fails, those two figures show `n/a` and everything else still works. If the proxy's address is taken or malformed, it exits straight away with the error, before asking for the password. On Linux there is no prompt: `nvidia-smi` runs unprivileged, and without it the GPU figures show `n/a`.
+The terminal app on macOS asks for your sudo password at launch — used only to start `powermetrics` for the GPU active-residency and Neural Engine figures — unless `macmon` is installed, in which case it needs no sudo at all. Run it as your normal user, not under `sudo`, so the proxy never runs as root. If sudo fails, those two figures show `n/a` and everything else still works. If the proxy's address is taken or malformed, the terminal app exits straight away with the error, before asking for the password. The desktop app never prompts for sudo and shows a banner instead of exiting when the proxy port is taken; its GPU figures come from IOKit unprivileged (utilisation, wired GPU memory, chip name), with the Neural Engine showing `n/a`. On Linux there is no prompt: `nvidia-smi` runs unprivileged, and without it the GPU figures show `n/a`.
 
 `--no-tui` runs headless instead: one summary line per completed or failed request on stderr (alongside the log's info lines), still recorded to the database. Headless mode never prompts for sudo and skips the hardware and model polling.
 
@@ -128,8 +143,10 @@ The cost panel is a rough comparison, not a quote. It applies list prices to you
 | file | macOS | Linux |
 |---|---|---|
 | database | `~/Library/Application Support/ollama-monitor/usage.db` | `~/.local/share/ollama-monitor/usage.db` |
-| log | `~/Library/Application Support/ollama-monitor/ollama-monitor.log` | `~/.local/share/ollama-monitor/ollama-monitor.log` |
+| log (terminal app) | `~/Library/Application Support/ollama-monitor/ollama-monitor.log` | `~/.local/share/ollama-monitor/ollama-monitor.log` |
+| log (desktop app) | `~/Library/Application Support/ollama-monitor/ollama-monitor-gui.log` | `~/.local/share/ollama-monitor/ollama-monitor-gui.log` |
 | config (optional) | `~/Library/Application Support/ollama-monitor/config.toml` | `~/.config/ollama-monitor/config.toml` |
+| desktop settings | `~/Library/Application Support/ollama-monitor/gui-settings.json` | `~/.config/ollama-monitor/gui-settings.json` |
 
 On Linux the two directories follow `XDG_DATA_HOME` and `XDG_CONFIG_HOME` when those are set to absolute paths.
 
@@ -160,8 +177,10 @@ sqlite3 ~/Library/Application\ Support/ollama-monitor/usage.db \
 | red `failed (HTTP …)` rows | Ollama, or ollama.com for a `:cloud` model, turned the request down; 404, for example, means it doesn't know the model. The error message went to the client, which is where to read it: the monitor keeps only the status. |
 | red `proxy (HTTP …)` rows | The proxy answered the request itself. 502 means it couldn't reach Ollama at `--ollama-url`, and the log says why (`upstream request failed`); 413 means an OpenAI-compatible request body was over the proxy's 64 MiB limit. |
 | "Permission denied" on the log or database at startup | An earlier run under `sudo` left root-owned files. macOS: `sudo chown -R "$USER":staff ~/Library/Application\ Support/ollama-monitor`; Linux: `sudo chown -R "$USER": ~/.local/share/ollama-monitor`. |
-| GPU, ANE or VRAM shows `n/a` | Expected for the first couple of seconds. After that, the log says `powermetrics exited` (macOS) if sudo wasn't available or powermetrics failed, or `spawn nvidia-smi failed` / `nvidia-smi exited` (Linux) if the NVIDIA driver isn't installed. Intel and AMD GPUs aren't read, so layers Ollama places on them (Vulkan, ROCm) don't show in the VRAM figure. Run with `OLLAMA_MONITOR_LOG=ollama_monitor=trace` to see the raw output. |
-| sudo prompt fails (macOS) | Run `sudo -v` first, or use `--no-tui`. |
+| GPU, ANE or VRAM shows `n/a` | Expected for the first couple of seconds. After that, the log says `powermetrics exited` (macOS) if sudo wasn't available or powermetrics failed, `spawn macmon failed` (macOS) if macmon was configured but can't be run, or `spawn nvidia-smi failed` / `nvidia-smi exited` (Linux) if the NVIDIA driver isn't installed. Intel and AMD GPUs aren't read, so layers Ollama places on them (Vulkan, ROCm) don't show in the VRAM figure. Run with `OLLAMA_MONITOR_LOG=ollama_monitor=trace` to see the raw output. |
+| sudo prompt fails (macOS) | Run `sudo -v` first, or use `--no-tui`. The desktop app never needs sudo. |
+| the desktop app shows a red banner instead of the dashboard | The proxy port is taken (often by another ollama-monitor or the terminal app) or the database couldn't be opened; the banner says which. Free the port or fix the path, then click **Retry**. The app keeps running either way. |
+| desktop app: GPU shows utilisation but ANE says `n/a` | The app never runs `powermetrics`. With `macmon` installed it shows ANE (and power/temps) from macmon; without macmon the ANE figure has no unprivileged source. |
 
 ## Development
 
@@ -171,9 +190,13 @@ cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
 cargo test screen_snapshot -- --nocapture         # print the dashboard at 120x36 and 160x44 from fixtures
 cargo test live_ollama -- --ignored --nocapture   # render the dashboard with your local Ollama's models (read-only)
 cargo test live_sysinfo -- --ignored --nocapture  # print one real CPU, memory and process sample (no sudo)
+cargo test live_gpu -- --ignored --nocapture      # one real IOKit GPU reading (macOS, no sudo)
+cargo test live_macmon -- --ignored --nocapture   # one real macmon reading (macOS, needs macmon installed)
 ```
 
-GitLab CI ([`.gitlab-ci.yml`](.gitlab-ci.yml)) runs the same checks on Linux; both GPU backends compile and test on every platform. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module layout, data flow and design decisions.
+The desktop UI has a mock harness for browser-side checks: `open src-tauri/ui-test/mock.html` loads the real `app.js` with stubbed Tauri APIs and fixed data (refresh it after UI edits; it never ships in the bundle). `cargo clippy` also covers `src-tauri`.
+
+GitLab CI ([`.gitlab-ci.yml`](.gitlab-ci.yml)) runs the same checks on Linux; both GPU backends compile and test on every platform. [ARCHITECTURE.md](ARCHITECTURE.md) covers the module layout, data flow and design decisions, including how the two front ends share one core ([Front ends](ARCHITECTURE.md#front-ends-terminal-and-desktop)).
 
 Ollama-Monitor shares its dashboard with [LMS-Monitor](https://github.com/Ward-Software-Defined-Systems/LMS-Monitor), a sibling project for LM Studio.
 

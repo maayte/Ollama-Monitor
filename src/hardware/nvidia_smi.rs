@@ -77,6 +77,7 @@ impl State {
                 .filter_map(|g| g.mem_used_bytes)
                 .reduce(|a, b| a.saturating_add(b)),
             ane_power_mw: None,
+            ..Default::default()
         }
     }
 }

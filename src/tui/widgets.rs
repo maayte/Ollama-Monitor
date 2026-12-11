@@ -22,17 +22,11 @@ use crate::api::ModelInfo;
 use crate::db::{FailedRequest, InferenceRecord, LifetimeTotals};
 use crate::hardware::{HardwareSnapshot, format_bytes, format_bytes_ratio};
 use crate::pricing::{FRONTIER_MODELS, HypotheticalCost, PricingTable, hypothetical_cost};
+use crate::service::{FeedEntry, ServerStatus};
 
 /// Envelope of OpenAI-compat streams that ended without a `usage` frame (the `:cloud`
 /// relay drops it, ollama/ollama#15169); their gen / tok/s numbers are estimates.
 const APPROX_ENVELOPE: &str = "openai-sse-approx";
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ServerStatus {
-    Unknown,
-    Reachable,
-    Unreachable,
-}
 
 pub struct HeaderInfo<'a> {
     pub server_status: ServerStatus,
@@ -188,13 +182,6 @@ pub fn render_models(
             .title("loaded models"),
     );
     f.render_widget(table, area);
-}
-
-/// A live-feed row: a request that completed, or one that got a 4xx or 5xx.
-#[derive(Debug, Clone)]
-pub enum FeedEntry {
-    Completed(InferenceRecord),
-    Failed(FailedRequest),
 }
 
 /// `feed` is newest-first already.
@@ -578,7 +565,13 @@ mod tests {
             ollama_rss_bytes: 98_700_000_000,
             gpu_util_pct: Some(100.0),
             gpu_mem_used_bytes: Some(15_900_000_000),
+            gpu_name: None,
             ane_power_mw: Some(1234.0),
+            gpu_power_w: None,
+            cpu_power_w: None,
+            sys_power_w: None,
+            gpu_temp_c: None,
+            cpu_temp_c: None,
         };
         let line = hardware_line(&hw);
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();

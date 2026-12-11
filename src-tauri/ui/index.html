@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ollama Monitor</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div id="error-banner" class="banner hidden">
+    <span id="error-text"></span>
+    <button id="retry-btn" class="btn">Retry</button>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">Ollama Monitor</span>
+      <span id="header-status" class="chip">…</span>
+      <span id="header-info" class="muted"></span>
+      <span id="paused-chip" class="chip warn hidden">PAUSED</span>
+    </div>
+    <nav class="views" role="tablist">
+      <button class="view-btn active" data-view="dashboard">Dashboard</button>
+      <button class="view-btn" data-view="history">History</button>
+      <button class="view-btn" data-view="models">Models</button>
+      <button class="view-btn" data-view="settings">Settings</button>
+    </nav>
+    <div class="topbar-right">
+      <span id="header-clock" class="muted mono"></span>
+      <button id="pause-btn" class="btn">Pause</button>
+      <button id="reset-btn" class="btn">Reset</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Dashboard -->
+    <section id="view-dashboard" class="view">
+      <div class="dash-grid">
+        <div class="col col-main">
+          <div class="card">
+            <div class="card-head">
+              <span>Live request feed</span>
+              <span id="feed-count" class="muted"></span>
+            </div>
+            <table class="table feed" id="feed-table">
+              <thead>
+                <tr><th>time</th><th>model</th><th class="num">prompt</th><th class="num">gen</th><th class="num">tok/s</th><th class="num">ttft</th><th class="num">total</th><th>stop</th></tr>
+              </thead>
+              <tbody id="feed-body"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span>Per-model (session)</span>
+            </div>
+            <table class="table" id="per-model-table">
+              <thead>
+                <tr><th>model</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th><th class="num">mean tok/s</th><th class="num">p95 tok/s</th><th class="num">mean ttft</th></tr>
+              </thead>
+              <tbody id="per-model-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="col col-side">
+          <div class="card">
+            <div class="card-head"><span>Rolling metrics</span></div>
+            <table class="table compact" id="rolling-table">
+              <thead><tr><th></th><th class="num">1m</th><th class="num">5m</th><th class="num">15m</th><th class="num">session</th></tr></thead>
+              <tbody id="rolling-body"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-head"><span>Hypothetical session cost</span></div>
+            <table class="table compact" id="cost-table">
+              <thead><tr><th>model</th><th class="num">input</th><th class="num">output</th><th class="num">total</th></tr></thead>
+              <tbody id="cost-body"></tbody>
+            </table>
+            <div id="cost-basis" class="muted small"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><span>Hardware</span><span id="hw-gpu-name" class="muted"></span></div>
+            <div id="hardware-body" class="hw"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- History -->
+    <section id="view-history" class="view hidden">
+      <div class="row gap8 v-center">
+        <div class="seg" id="history-range">
+          <button class="seg-btn active" data-range="24h">24 hours</button>
+          <button class="seg-btn" data-range="7d">7 days</button>
+          <button class="seg-btn" data-range="30d">30 days</button>
+        </div>
+        <div class="spacer"></div>
+        <button id="export-btn" class="btn">Export CSV…</button>
+        <button id="history-refresh-btn" class="btn">Refresh</button>
+      </div>
+      <div id="history-totals" class="stat-row"></div>
+      <div class="card">
+        <div class="card-head"><span id="history-chart-title">Requests &amp; tokens</span><span class="muted small">bars: prompt + generated tokens · line: mean tok/s</span></div>
+        <div id="history-chart"></div>
+      </div>
+      <div class="dash-grid">
+        <div class="card">
+          <div class="card-head"><span>Per-model totals</span></div>
+          <table class="table" id="history-models-table">
+            <thead><tr><th>model</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th><th class="num">mean tok/s</th><th class="num">p95 tok/s</th></tr></thead>
+            <tbody id="history-models-body"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-head"><span>Recent sessions</span></div>
+          <table class="table" id="sessions-table">
+            <thead><tr><th>#</th><th>started</th><th>ended</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th></tr></thead>
+            <tbody id="sessions-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Models -->
+    <section id="view-models" class="view hidden">
+      <div class="row gap8 v-center">
+        <input id="models-filter" class="input" type="search" placeholder="Filter models…" />
+        <span id="models-count" class="muted"></span>
+      </div>
+      <div class="card">
+        <table class="table" id="models-table">
+          <thead><tr><th></th><th>model</th><th>kind</th><th>format</th><th>quant</th><th class="num">context</th><th class="num">size</th><th class="num">in memory</th><th>expires</th><th>state</th></tr></thead>
+          <tbody id="models-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section id="view-settings" class="view hidden">
+      <div class="card narrow">
+        <div class="card-head"><span>Endpoints</span></div>
+        <label class="field">
+          <span>Upstream Ollama URL</span>
+          <input id="set-ollama-url" class="input mono" type="text" />
+        </label>
+        <label class="field">
+          <span>Proxy listen address (clients point here)</span>
+          <input id="set-proxy-listen" class="input mono" type="text" />
+        </label>
+        <div class="muted small">Changing either endpoint restarts the proxy and opens a new session.</div>
+      </div>
+      <div class="card narrow">
+        <div class="card-head"><span>Behaviour</span></div>
+        <label class="check"><input type="checkbox" id="set-launch" /><span>Launch at login</span></label>
+        <label class="check"><input type="checkbox" id="set-notify" /><span>Notify when a request fails</span></label>
+        <button id="save-settings-btn" class="btn primary">Save settings</button>
+      </div>
+      <div class="card narrow">
+        <div class="card-head"><span>Files</span></div>
+        <div class="paths muted small mono" id="settings-paths"></div>
+        <div class="muted small">The database is shared with the terminal app; the log is the GUI's own.</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

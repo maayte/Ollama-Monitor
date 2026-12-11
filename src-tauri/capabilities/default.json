@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/capability/2",
+  "identifier": "default",
+  "description": "Base capability for the main window: core APIs (events, invoke). Dialog, notification and autostart are used from Rust only.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

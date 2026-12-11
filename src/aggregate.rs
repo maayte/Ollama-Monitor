@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Utc};
 
-use crate::db::InferenceRecord;
+use crate::db::{InferenceRecord, percentile};
 
 #[derive(Debug, Clone, Default)]
 pub struct WindowStats {
@@ -119,14 +119,6 @@ where
         p95_tps: p95,
         mean_ttft_sec,
     }
-}
-
-fn percentile(sorted: &[f64], q: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted.len() as f64 - 1.0) * q).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
 }
 
 #[cfg(test)]

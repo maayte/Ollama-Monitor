@@ -2,6 +2,9 @@
 /target/
 **/*.rs.bk
 
+# Tauri codegen output (regenerated on every build)
+src-tauri/gen/
+
 # Local runtime data (the apps default to ~/Library/Application Support on macOS
 # and ~/.local/share on Linux, but --db / --config can point anywhere)
 *.db

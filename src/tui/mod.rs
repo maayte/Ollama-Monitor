@@ -1,137 +1,26 @@
-//! Top-level TUI entrypoint. Sets up terminal, event loop, and per-frame render.
-//! Panel layout and widgets mirror LMS-Monitor's TUI.
+//! Top-level TUI entrypoint. Sets up the terminal, the event loop and the per-frame
+//! render. Panel layout and widgets mirror LMS-Monitor's TUI; the state itself lives in
+//! `crate::service`, shared with the desktop app, so this module only draws it.
 
-use std::collections::VecDeque;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::backend::CrosstermBackend;
 use ratatui::{DefaultTerminal, Frame, Terminal};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, interval};
+use tokio::time::interval;
 use tracing::{debug, info, warn};
 
-use crate::aggregate::Aggregator;
-use crate::api::{self, ModelInfo, ModelsSnapshot};
-use crate::db::{DbHandle, FailedRequest, InferenceRecord, LifetimeTotals};
-use crate::hardware::HardwareSnapshot;
-use crate::pricing::PricingTable;
+use crate::api;
+use crate::service::{MonitorState as AppState, ServiceView};
 
 mod layout;
 mod widgets;
 
-use widgets::{FeedEntry, ServerStatus};
+pub use crate::service::{FEED_CAPACITY, FeedEntry, ServerStatus};
 
-const FEED_CAPACITY: usize = 30;
 const TICK: Duration = Duration::from_millis(250);
-
-pub struct AppState {
-    #[allow(dead_code)] // surfaced in tracing breadcrumbs; future header chip
-    pub session_id: i64,
-    pub base_url: String,
-    pub proxy_listen: String,
-    pub version: Option<String>,
-    pub aggregator: Aggregator,
-    pub pricing: Arc<PricingTable>,
-    /// Newest first.
-    pub feed: VecDeque<FeedEntry>,
-    pub models: Vec<ModelInfo>,
-    pub server_status: ServerStatus,
-    pub server_error: Option<String>,
-    pub last_inference_model_id: Option<String>,
-    pub paused: bool,
-    pub lifetime: LifetimeTotals,
-    pub hardware: HardwareSnapshot,
-    pub now: DateTime<Utc>,
-}
-
-impl AppState {
-    fn new(
-        session_id: i64,
-        base_url: String,
-        proxy_listen: String,
-        pricing: Arc<PricingTable>,
-    ) -> Self {
-        Self {
-            session_id,
-            base_url,
-            proxy_listen,
-            version: None,
-            aggregator: Aggregator::new(),
-            pricing,
-            feed: VecDeque::with_capacity(FEED_CAPACITY),
-            models: Vec::new(),
-            server_status: ServerStatus::Unknown,
-            server_error: None,
-            last_inference_model_id: None,
-            paused: false,
-            lifetime: LifetimeTotals::default(),
-            hardware: HardwareSnapshot::default(),
-            now: Utc::now(),
-        }
-    }
-
-    fn ingest_models(&mut self, snap: ModelsSnapshot) {
-        match snap {
-            ModelsSnapshot::Loaded { version, models } => {
-                self.server_status = ServerStatus::Reachable;
-                self.server_error = None;
-                if version.is_some() {
-                    self.version = version;
-                }
-                self.models = models;
-            }
-            ModelsSnapshot::Unreachable { reason } => {
-                // Keep the last model list and version, as LMS-Monitor does: a blip
-                // shouldn't blank the panel.
-                self.server_status = ServerStatus::Unreachable;
-                self.server_error = Some(reason);
-            }
-        }
-    }
-
-    /// UI-side ingest only; the run loop persists every record, paused or not.
-    fn ingest_record(&mut self, record: InferenceRecord) {
-        if self.paused {
-            return;
-        }
-        self.last_inference_model_id = Some(record.model_id.clone());
-        self.aggregator.ingest(record.clone());
-        self.push_feed(FeedEntry::Completed(record));
-    }
-
-    /// A request that got a 4xx or 5xx. It only goes in the feed: there are no stats for
-    /// the rolling metrics or the cost panel. The run loop persists it, paused or not.
-    fn ingest_failure(&mut self, failure: FailedRequest) {
-        if self.paused {
-            return;
-        }
-        // A native request's model is unknown (its body isn't read); the ▸ stays put.
-        if let Some(model) = &failure.model_id {
-            self.last_inference_model_id = Some(model.clone());
-        }
-        self.push_feed(FeedEntry::Failed(failure));
-    }
-
-    fn push_feed(&mut self, entry: FeedEntry) {
-        if self.feed.len() == FEED_CAPACITY {
-            self.feed.pop_back();
-        }
-        self.feed.push_front(entry);
-    }
-
-    fn reset_session(&mut self) {
-        self.feed.clear();
-        self.aggregator.reset();
-    }
-
-    fn toggle_pause(&mut self) {
-        self.paused = !self.paused;
-    }
-}
 
 fn render(f: &mut Frame, state: &AppState) {
     let l = layout::compute(f.area());
@@ -162,81 +51,43 @@ fn render(f: &mut Frame, state: &AppState) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn run(
-    session_id: i64,
-    mut records_rx: mpsc::Receiver<InferenceRecord>,
-    mut failures_rx: mpsc::Receiver<FailedRequest>,
-    mut models_rx: mpsc::Receiver<ModelsSnapshot>,
-    mut hw_rx: mpsc::Receiver<HardwareSnapshot>,
-    db: DbHandle,
-    pricing: Arc<PricingTable>,
-    base_url: String,
-    proxy_listen: String,
-    shutdown_tx: watch::Sender<bool>,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> Result<()> {
+pub async fn run(view: ServiceView) -> Result<()> {
     install_panic_hook();
     let mut terminal = init_terminal()?;
 
-    let mut state = AppState::new(session_id, base_url, proxy_listen, pricing);
-
-    // Lifetime-totals poller: own read-only connection, every 2s.
-    let (lifetime_tx, mut lifetime_rx) = mpsc::channel::<LifetimeTotals>(4);
-    spawn_lifetime_poller(db.clone(), lifetime_tx, shutdown_rx.clone());
-
     // Keyboard input on its own blocking thread → mpsc.
     let (key_tx, mut key_rx) = mpsc::channel::<Event>(64);
-    spawn_input_thread(key_tx, shutdown_rx.clone());
+    spawn_input_thread(key_tx, view.shutdown_receiver());
 
     let mut tick = interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let result = run_loop(
-        &mut terminal,
-        &mut state,
-        &db,
-        &shutdown_tx,
-        &mut shutdown_rx,
-        &mut records_rx,
-        &mut failures_rx,
-        &mut models_rx,
-        &mut hw_rx,
-        &mut lifetime_rx,
-        &mut key_rx,
-        &mut tick,
-    )
-    .await;
+    let result = run_loop(&mut terminal, &view, &mut key_rx, &mut tick).await;
 
     restore_terminal();
     info!("tui exited");
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_loop(
     terminal: &mut DefaultTerminal,
-    state: &mut AppState,
-    db: &DbHandle,
-    shutdown_tx: &watch::Sender<bool>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-    records_rx: &mut mpsc::Receiver<InferenceRecord>,
-    failures_rx: &mut mpsc::Receiver<FailedRequest>,
-    models_rx: &mut mpsc::Receiver<ModelsSnapshot>,
-    hw_rx: &mut mpsc::Receiver<HardwareSnapshot>,
-    lifetime_rx: &mut mpsc::Receiver<LifetimeTotals>,
+    view: &ServiceView,
     key_rx: &mut mpsc::Receiver<Event>,
     tick: &mut tokio::time::Interval,
 ) -> Result<()> {
+    let mut shutdown_rx = view.shutdown_receiver();
     loop {
         // Redraw after every event (as LMS-Monitor does), not just on the tick, so a busy
         // record stream can't starve the screen; the tick keeps the clock moving.
-        state.now = Utc::now();
-        if let Err(err) = terminal.draw(|f| render(f, state)) {
-            // After a SIGHUP the terminal is gone; that's a shutdown, not a failure.
-            if *shutdown_rx.borrow() {
-                return Ok(());
+        {
+            let state = view.read();
+            if let Err(err) = terminal.draw(|f| render(f, &state)) {
+                // After a SIGHUP the terminal is gone; that's a shutdown, not a failure.
+                if view.shutdown_requested() {
+                    return Ok(());
+                }
+                return Err(err).context("draw");
             }
-            return Err(err).context("draw");
         }
 
         tokio::select! {
@@ -245,27 +96,14 @@ async fn run_loop(
                 if *shutdown_rx.borrow() { return Ok(()); }
             }
             Some(event) = key_rx.recv() => {
-                if handle_input(event, state, shutdown_tx) { return Ok(()); }
+                if handle_input(event, view) { return Ok(()); }
             }
-            Some(record) = records_rx.recv() => {
-                let to_persist = record.clone();
-                state.ingest_record(record);
-                let _ = db.persist(to_persist).await;
-            }
-            Some(failure) = failures_rx.recv() => {
-                let to_persist = failure.clone();
-                state.ingest_failure(failure);
-                let _ = db.persist_failure(to_persist).await;
-            }
-            Some(snap) = models_rx.recv() => state.ingest_models(snap),
-            Some(hw) = hw_rx.recv() => state.hardware = hw,
-            Some(totals) = lifetime_rx.recv() => state.lifetime = totals,
             _ = tick.tick() => {}
         }
     }
 }
 
-fn handle_input(event: Event, state: &mut AppState, shutdown_tx: &watch::Sender<bool>) -> bool {
+fn handle_input(event: Event, view: &ServiceView) -> bool {
     let Event::Key(key) = event else {
         return false;
     };
@@ -276,22 +114,23 @@ fn handle_input(event: Event, state: &mut AppState, shutdown_tx: &watch::Sender<
     }
     match key.code {
         KeyCode::Char('q') | KeyCode::Char('Q') => {
-            let _ = shutdown_tx.send(true);
+            view.request_shutdown();
             return true;
         }
         KeyCode::Char('c') | KeyCode::Char('C')
             if key.modifiers.contains(KeyModifiers::CONTROL) =>
         {
-            let _ = shutdown_tx.send(true);
+            view.request_shutdown();
             return true;
         }
         KeyCode::Char('r') | KeyCode::Char('R') => {
-            state.reset_session();
+            view.reset_session();
             debug!("session counters reset (records remain in DB)");
         }
         KeyCode::Char('p') | KeyCode::Char('P') => {
-            state.toggle_pause();
-            debug!(paused = state.paused, "pause toggled");
+            let paused = !view.read().paused;
+            view.set_paused(paused);
+            debug!(paused, "pause toggled");
         }
         _ => {}
     }
@@ -355,52 +194,18 @@ fn spawn_input_thread(tx: mpsc::Sender<Event>, shutdown_rx: watch::Receiver<bool
     });
 }
 
-fn spawn_lifetime_poller(
-    db: DbHandle,
-    tx: mpsc::Sender<LifetimeTotals>,
-    mut shutdown_rx: watch::Receiver<bool>,
-) {
-    tokio::spawn(async move {
-        let reader = match db.open_reader() {
-            Ok(c) => c,
-            Err(err) => {
-                warn!(error = %err, "could not open db reader for lifetime totals");
-                return;
-            }
-        };
-        let mut next = Instant::now();
-        loop {
-            let totals_res = tokio::task::block_in_place(|| crate::db::lifetime_totals(&reader));
-            match totals_res {
-                Ok(t) => {
-                    if tx.send(t).await.is_err() {
-                        return;
-                    }
-                }
-                Err(err) => warn!(error = %err, "lifetime totals query failed"),
-            }
-            next += Duration::from_secs(2);
-            tokio::select! {
-                biased;
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() { return; }
-                }
-                _ = tokio::time::sleep_until(next) => {}
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Local, Offset, TimeZone};
+    use chrono::{Local, Offset, TimeZone, Utc};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::style::Color;
 
-    use crate::db::FailureSource;
+    use crate::api::{self, ModelInfo, ModelsSnapshot};
+    use crate::db::{FailedRequest, FailureSource, InferenceRecord, LifetimeTotals};
+    use crate::hardware::HardwareSnapshot;
 
     const TAGS_CLOUD_FIXTURE: &str = include_str!("../../fixtures/api-tags-cloud.json");
 
@@ -430,7 +235,13 @@ mod tests {
             ollama_rss_bytes: 103_000_000,
             gpu_util_pct: Some(38.5),
             gpu_mem_used_bytes: Some(5_100_000_000),
+            gpu_name: Some("Apple M4 Max".into()),
             ane_power_mw: Some(234.0),
+            gpu_power_w: Some(52.8),
+            cpu_power_w: Some(2.0),
+            sys_power_w: Some(83.0),
+            gpu_temp_c: Some(46.0),
+            cpu_temp_c: Some(41.4),
         };
         state
     }

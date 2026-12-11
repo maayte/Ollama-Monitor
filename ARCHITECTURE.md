@@ -2,7 +2,7 @@
 
 ## Goal
 
-A single Rust binary that sits in front of a local Ollama as an HTTP reverse proxy, records per-request inference stats from the responses passing through, and shows them, with hypothetical frontier-API costs and hardware telemetry, in a terminal UI. It is an active proxy, byte-transparent for responses, with exactly one request rewrite (see [Request body rewrite](#request-body-rewrite-openai-compatible-only)). No daemon and no frontier API calls: the only network peer is the Ollama at `--ollama-url`.
+A single Rust core that sits in front of a local Ollama as an HTTP reverse proxy, records per-request inference stats from the responses passing through, and shows them, with hypothetical frontier-API costs and hardware telemetry, in one of two front ends built on the same library: a terminal UI and a native macOS desktop app (Tauri). It is an active proxy, byte-transparent for responses, with exactly one request rewrite (see [Request body rewrite](#request-body-rewrite-openai-compatible-only)). No daemon and no frontier API calls: the only network peer is the Ollama at `--ollama-url`.
 
 ## Process model
 
@@ -30,13 +30,18 @@ clients ──HTTP──▶ proxy (axum) ──reqwest──▶ Ollama
 shutdown: watch<bool> reaches every task; q / Ctrl-C / SIGINT / SIGTERM set it
 ```
 
-`main` spawns the proxy, the signal task (SIGINT, SIGTERM, SIGHUP) and, in TUI mode, the model poller and the hardware sampler. `tui::run` spawns the lifetime poller and the input thread, `db::open_and_spawn_writer` the writer, and the proxy one driver task per tracked response. Headless mode (`--no-tui`) runs only the proxy, the writer and the signal task: no poller, no sampler (so no telemetry child and, on macOS, no sudo), no lifetime poller.
+`service::start` spawns the proxy, the persistence loop, the lifetime poller and, in dashboard mode, the model poller and the hardware sampler; the proxy spawns one driver task per tracked response, and `db::open_and_spawn_writer` the writer. Headless mode (`--no-tui`) runs the same service with `poll_background: false`: proxy, writer and persistence loop only — no poller, no sampler (so no telemetry child and, on macOS, no sudo), no lifetime poller. See [Front ends](#front-ends-terminal-and-desktop).
 
 ## Modules
 
 | file | role |
 |---|---|
-| `src/main.rs` | CLI, startup order, task wiring, signal handling, TUI vs headless, the 3 s shutdown drain |
+| `src/lib.rs` | The library surface: every module below except the TUI, compiled with or without the `tui` feature |
+| `src/cli.rs` | The clap CLI definition, shared by the binary and tests |
+| `src/main.rs` | Terminal front end: startup order, signal handling (SIGINT, SIGTERM, SIGHUP), TUI vs headless, the headless printer |
+| `src/service.rs` | The shared core: `MonitorState` (feed, aggregator, models, hardware, lifetime), `start()` wiring every task, the persistence loop, `ServiceView` for front ends to read state and send commands |
+| `src/snapshot.rs` | The desktop app's wire format: a flat `camelCase` snapshot of `MonitorState` plus rolling windows, per-model breakdown and cost |
+| `src/logging.rs` | `tracing` setup shared by both front ends; fails with a labelled error instead of a panic when the data directory isn't writable |
 | `src/proxy.rs` | `bind` (fail-fast listener) and `serve` (an axum fallback handler that forwards every path via reqwest); the OpenAI `include_usage` rewrite; the per-request driver task that tees tracked responses into the parser and emits `InferenceRecord`s; `report_failure`, which turns a 4xx / 5xx on a tracked path into a `FailedRequest` |
 | `src/parser.rs` | `is_inference_path` (the tracked paths); `classify` picks an envelope from path + content type; `Accumulator` drains NDJSON / SSE frames as they arrive and `finalize()`s into `ParsedStats`; `ParsedStats::is_load_or_unload` |
 | `src/api.rs` | `poll_models`: `GET /api/version`, then `/api/tags` + `/api/ps` concurrently; `merge_models` turns them into LMS-shaped `ModelInfo` rows (state loaded / cloud / not-loaded); `resolve_model_id` maps a record's model name to its row for the `▸` marker |
@@ -45,11 +50,14 @@ shutdown: watch<bool> reaches every task; q / Ctrl-C / SIGINT / SIGTERM set it
 | `src/db.rs` | `InferenceRecord` and `FailedRequest`; the SQLite schema (v2), the writer task behind `DbHandle`, sessions, `lifetime_totals` |
 | `src/config.rs` | Per-platform directories for db / config / log (Application Support on macOS, XDG on Linux); the optional user TOML |
 | `src/hardware/mod.rs` | `sysinfo` CPU / memory and Ollama process detection; `prime` and the shared reader task for the telemetry child, with the platform backend chosen at compile time |
-| `src/hardware/powermetrics.rs` | macOS backend: `sudo -v`, the `sudo -n powermetrics` command and its GPU residency / ANE power parser |
+| `src/hardware/powermetrics.rs` | macOS privileged backend: `sudo -v`, the `sudo -n powermetrics` command and its GPU residency / ANE power parser |
+| `src/hardware/macos_gpu.rs` | macOS unprivileged backend: one `ioreg -r -d 1 -c IOAccelerator` call per tick, parsed for `Device Utilization %`, `In use system memory` and the chip name |
+| `src/hardware/macmon.rs` | macOS unprivileged backend, preferred when installed: `macmon pipe -i 2000` JSON parsed for GPU active residency, GPU/CPU/ANE/chip power (W), GPU memory and average CPU/GPU temps |
 | `src/hardware/nvidia_smi.rs` | Linux backend: the `nvidia-smi` loop command and its CSV parser (GPU utilization, VRAM used, aggregated across GPUs) |
-| `src/tui/mod.rs` | `AppState`, the event loop, `render()`, the lifetime poller, the input thread, panic-safe terminal restore |
+| `src/tui/mod.rs` | Terminal front end: the event loop, `render()`, the input thread, panic-safe terminal restore; state comes from `service::MonitorState` |
 | `src/tui/layout.rs` | Top-to-bottom panel layout, byte-identical to LMS-Monitor's |
-| `src/tui/widgets.rs` | Per-panel render functions, ported from LMS-Monitor; `FeedEntry`, a completed or failed request in the feed |
+| `src/tui/widgets.rs` | Per-panel render functions, ported from LMS-Monitor |
+| `src-tauri/` | The desktop app: Tauri 2 shell over `ollama_monitor::service` (commands, tray, settings, notifications), static UI in `src-tauri/ui` |
 
 ## Event source: the design pivot
 
@@ -192,6 +200,8 @@ v2 only added `failed_requests`, so there is no migration step: opening a v1 fil
 
 All writes go through one writer: `db::open_and_spawn_writer` runs a loop on tokio's blocking pool (`spawn_blocking` + `blocking_recv`) that owns the connection, and `DbHandle` is a cloneable `mpsc::Sender` (256) for its commands. Each record and each failed request is its own autocommit `INSERT`. The lifetime poller's second connection is an ordinary read-write one that only ever reads. The writer keeps rusqlite's default 5 s busy timeout and the reader sets 500 ms, which covers the brief locks rollback journaling takes.
 
+Read-only queries served on demand for the desktop History view: `db::history_report` (bucketed requests/tokens/mean-tok-s over a since+bucket width, plus per-model totals ranked by tokens), `db::recent_sessions` (left join, so empty sessions appear) and `db::export_records_csv` (RFC 4180 quoting). The schema is unchanged — the GUI shares the terminal app's `usage.db`, and both can run at once; each opens its own reader, writes stay serialized through whichever writer task owns the file.
+
 A session row is inserted at startup and its `ended_at` filled in on a clean shutdown (see [Startup and shutdown](#startup-and-shutdown)). Closing the terminal window (SIGHUP) and a TUI error both still end the session cleanly; only a crash or a `kill -9` leaves it NULL.
 
 ## Pricing
@@ -217,7 +227,7 @@ Changing the list means editing all of these together: `pricing.toml` (and its "
 
 ## Hardware sampling
 
-Two sources, merged into one `HardwareSnapshot` every 2 s. The sampler runs only in TUI mode.
+Two sources, merged into one `HardwareSnapshot` every 2 s. The sampler runs in dashboard mode; which telemetry child it starts depends on the platform and `TelemetryMode` (`Privileged` from the TUI, `Off` from the desktop app, which cannot prompt for a sudo password). On macOS the selection is: macmon if installed (always — it needs no privilege), else powermetrics under `Privileged`, else IOKit sampling only. On Linux: nvidia-smi under `Privileged`, nothing otherwise.
 
 - **CPU, memory and Ollama's processes** via `sysinfo`, no privilege needed. A process counts as Ollama's if its executable path or `argv[0]` contains one of:
   - `/Applications/Ollama.app/` (macOS desktop install; this also catches the app's own menu-bar process)
@@ -229,6 +239,10 @@ Two sources, merged into one `HardwareSnapshot` every 2 s. The sampler runs only
   or if its executable name is exactly `ollama`. That catches the `ollama serve` parent and the `ollama runner` subprocesses, where a loaded model's memory lives. The name match is deliberately exact: a prefix match would count `ollama-monitor` itself. The hints are directories for the same reason: a bare `/usr/local/bin/ollama` would match `/usr/local/bin/ollama-monitor`.
 
   The refresh kind asks for CPU, memory, `exe` and `cmd` (both `OnlyIfNotSet`) and is `without_tasks()`. The last part matters on Linux, where sysinfo otherwise lists every thread as a process of its own; each Ollama thread is named `ollama`, so the count, RSS and CPU would all be inflated. Also on Linux, `/proc/<pid>/exe` is unreadable for another user's processes, so `exe()` is empty for the systemd `ollama` service; the name (`/proc/<pid>/stat`) and `argv[0]` (`/proc/<pid>/cmdline`) are world-readable and do the matching.
+
+- **GPU + power, unprivileged (macOS)** via `macmon pipe -i 2000` (`macmon.rs`) when [macmon](https://github.com/vladkens/macmon) is installed. Its JSON lines carry `gpu_active_ratio` — the same IOReport residency `powermetrics` calls `GPU HW active residency` — plus `gpu_power`/`cpu_power`/`sys_power` in watts, `ane_power`, `gpu_mem_in_use` and average CPU/GPU temperatures, all without sudo. The TUI skips its sudo prompt when macmon is present, and the desktop app's ANE/power/temperature figures come from it. The parser only accepts JSON objects (serde would otherwise fill the struct from a bare array positionally) and clamps ratios into 0–100%. The binary is resolved once (`PATH`, then the Homebrew prefixes) because GUI apps run with a minimal PATH; a bare `macmon` spawn fails there.
+
+- **GPU, unprivileged (macOS, fallback)** via one `ioreg -r -d 1 -c IOAccelerator -w 0` call per tick (`macos_gpu.rs`). The registry entry's `PerformanceStatistics` carries the driver's own `Device Utilization %` and `In use system memory` (the wired unified-memory share the GPU is holding), plus the chip name (`Apple M4 Max`). This is not powermetrics' averaged `GPU HW active residency`, but it needs no privilege and is what the desktop app shows; the TUI uses it as the fallback when the privileged child is not running. The privileged reading always overrides it when present.
 
 - **GPU telemetry** from a child process whose stdout the shared reader task in `hardware/mod.rs` parses line by line. Both backends compile on every platform and expose the same four items (`PROGRAM`, `prime`, `command`, `State`); a `cfg(target_os)` alias picks the active one, and the inactive one is `allow(dead_code)` so both parsers' tests run everywhere.
 
@@ -274,6 +288,14 @@ Restoring always goes through `ratatui::try_restore()`, with errors only logged 
 
 `q`, `Ctrl-C`, SIGINT, SIGTERM, SIGHUP and panics all restore the terminal (or try to, when it's already gone).
 
+## Front ends: terminal and desktop
+
+Both front ends call the same `service::start(ServiceOptions)` and hold a `ServiceView`: an `Arc<RwLock<MonitorState>>` to read, an unbounded command channel (`SetPaused`, `ResetSession`), a broadcast stream of `MonitorEvent` (records and failures), and the shutdown watch. The service loop persists every record before the UI hears about it, so a paused or slow front end never loses rows.
+
+**The terminal** (`src/main.rs` + `src/tui`) redraws on a 250 ms tick and translates `q`/`r`/`p` into service commands; its behaviour is unchanged from the single-binary version. The desktop app cannot prompt for a sudo password, so it passes `TelemetryMode::Off` — GPU utilisation and GPU memory still come from IOKit, only ANE power shows `n/a` (see [Hardware sampling](#hardware-sampling)).
+
+**The desktop app** (`src-tauri`) is a Tauri 2 shell (WKWebView over a Rust host) with a static, framework-free UI (`src-tauri/ui`: vanilla ES modules + CSS, no bundler, no npm runtime deps). A 500 ms task captures `Snapshot::capture(&state.read(), now)` and emits it to the window; the UI re-renders from that event. The tray shows a live `t/s` title, offers show/pause/reset/quit, and closes the window into the tray (quit from the menu or Cmd-Q). Commands: `snapshot`, `set_paused`, `reset_session`, `history`, `sessions`, `export_csv` (native save dialog), `get_settings`/`get_paths`/`apply_settings` (endpoints, launch-at-login, failure notifications; endpoint changes restart the core), `retry_start` (after a failed proxy bind, shown as a banner rather than a dead app). A rate-limited notifier (10 s) posts a native notification per failed request when enabled. Settings live in `gui-settings.json` beside the CLI's `config.toml`; the log is the GUI's own `ollama-monitor-gui.log` in the shared data directory.
+
 ## Logging
 
 `tracing` always writes to the log file in the app data directory (README › Files) (`tracing_appender::rolling::never`: appended, never rotated). In headless mode it also writes to stderr. In TUI mode nothing goes to stdout or stderr, which would corrupt the screen.
@@ -304,6 +326,8 @@ Shutdown starts with `q`, `Ctrl-C` (a key press in the TUI), SIGINT, SIGTERM or 
 A record that completes after the UI loop exits is dropped (nothing reads `records_rx` any more), and streams still open after the 3 s grace are cut. On macOS the sudo child sits in its own process group, so a closing terminal doesn't signal it directly; the sampler's SIGTERM in step 2 stops it. On Linux nvidia-smi shares the terminal's process group and gets the SIGHUP as well.
 
 ## Testing and CI
+
+The desktop UI has no unit tests; it is verified with a mock harness: `src-tauri/ui-test/mock.html` stubs `window.__TAURI__` with fixed snapshot/history/session data and loads the real `app.js`, so every view can be exercised in a plain browser (`open src-tauri/ui-test/mock.html` — refresh after UI edits; the folder is outside `frontendDist` and never ships). `src-tauri` also passes `cargo clippy` on its own.
 
 All tests run without Ollama, sudo, a GPU or a terminal:
 

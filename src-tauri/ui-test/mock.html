@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ollama Monitor — UI test harness</title>
+  <link rel="stylesheet" href="app.css" />
+  <script>
+    // Minimal __TAURI__ stub: fixed snapshot, mock history, no-op commands.
+    const t = (minAgo, sec = 0) => new Date(Date.now() - minAgo * 60000 - sec * 1000).toISOString();
+
+    function rec(model, prompt, gen, tps, ttft, total, minAgo, sec) {
+      return { at: t(minAgo, sec), kind: "completed", modelId: model, promptTokens: prompt,
+        genTokens: gen, tokensPerSec: tps, ttftSec: ttft, totalTimeSec: total,
+        stopReason: "stop", approx: false, status: null, source: null, path: null };
+    }
+
+    const SNAPSHOT = {
+      sessionId: 3,
+      sessionStartedAt: t(42),
+      now: new Date().toISOString(),
+      baseUrl: "http://127.0.0.1:11434",
+      proxyListen: "127.0.0.1:11435",
+      version: "0.40.21",
+      serverStatus: "reachable",
+      serverError: null,
+      paused: false,
+      lifetime: { sessionCount: 7, totalRequests: 1284, totalPromptTokens: 91600000, totalGenTokens: 1129014 },
+      hardware: { systemCpuPercent: 23.4, systemMemUsedBytes: 38200000000, systemMemTotalBytes: 137400000000,
+        systemMemAvailableBytes: 89800000000, ollamaProcessCount: 4, ollamaCpuPercent: 128.6, ollamaRssBytes: 9120000000,
+        gpuUtilPct: 38.5, gpuMemUsedBytes: 9777740832, gpuName: "Apple M4 Max", anePowerMw: 1234.5,
+        gpuPowerW: 52.8, cpuPowerW: 2.0, sysPowerW: 83.0, gpuTempC: 46.0, cpuTempC: 41.4 },
+      models: [
+        { id: "qwen3:14b", kind: "llm", format: "gguf", quantization: "Q4_K_M", maxContextLength: 40960, state: "loaded", sizeBytes: 16640000000, vramBytes: 16640000000, expiresAt: t(-25), recent: true },
+        { id: "llama4:8b", kind: "llm", format: "gguf", quantization: "Q4_K_M", maxContextLength: 131072, state: "loaded", sizeBytes: 33100000000, vramBytes: 33100000000, expiresAt: null, recent: false },
+        { id: "mistral-small:24b", kind: "llm", format: "gguf", quantization: "BF16", maxContextLength: 32768, state: "not-loaded", sizeBytes: 53500000000, vramBytes: null, expiresAt: null, recent: false },
+        { id: "nomic-embed-text:latest", kind: "embeddings", format: "gguf", quantization: "Q8_0", maxContextLength: 8192, state: "not-loaded", sizeBytes: 271000000, vramBytes: null, expiresAt: null, recent: false },
+        { id: "deepseek-v4-pro:cloud", kind: "llm", format: "cloud", quantization: "FP8", maxContextLength: 1048576, state: "cloud", sizeBytes: 323, vramBytes: null, expiresAt: null, recent: false },
+      ],
+      recentModelId: "qwen3:14b",
+      feed: [
+        rec("qwen3:14b", 15, 16, 72.3, 8.47, 8.77, 0, 12),
+        { at: t(0, 40), kind: "failed", modelId: null, promptTokens: 0, genTokens: 0, tokensPerSec: 0, ttftSec: 0, totalTimeSec: 0, stopReason: "failed (HTTP 429)", approx: false, status: 429, source: "ollama", path: "/api/chat" },
+        rec("llama4:8b", 64000, 1200, 213.3, 0.5, 6.1, 1, 2),
+        rec("deepseek-v4-pro", 64, 37, 12.5, 0.3, 3.2, 2, 1),
+        { at: t(3), kind: "failed", modelId: "deepseek-v4-pro:cloud", promptTokens: 0, genTokens: 0, tokensPerSec: 0, ttftSec: 0, totalTimeSec: 0, stopReason: "proxy (HTTP 502)", approx: false, status: 502, source: "proxy", path: "/v1/chat/completions" },
+        rec("qwen3:14b", 15, 148, 61.1, 0.17, 2.5, 4, 0),
+      ],
+      windows: {
+        oneMinute: { requestCount: 2, promptTokens: 79, genTokens: 53, meanTps: 61.2, p95Tps: 72.3, meanTtftSec: 4.3 },
+        fiveMinute: { requestCount: 5, promptTokens: 64119, genTokens: 1401, meanTps: 96.4, p95Tps: 213.3, meanTtftSec: 2.3 },
+        fifteenMinute: { requestCount: 6, promptTokens: 64183, genTokens: 1438, meanTps: 89.8, p95Tps: 213.3, meanTtftSec: 1.9 },
+        session: { requestCount: 18, promptTokens: 129400, genTokens: 5210, meanTps: 84.7, p95Tps: 213.3, meanTtftSec: 1.2 },
+      },
+      perModel: [
+        { modelId: "qwen3:14b", requestCount: 11, promptTokens: 1642, genTokens: 4325, meanTps: 65.2, p95Tps: 72.3, meanTtftSec: 1.4 },
+        { modelId: "llama4:8b", requestCount: 5, promptTokens: 64119, genTokens: 732, meanTps: 213.3, p95Tps: 213.3, meanTtftSec: 0.5 },
+        { modelId: "deepseek-v4-pro", requestCount: 2, promptTokens: 64, genTokens: 37, meanTps: 12.5, p95Tps: 12.5, meanTtftSec: 0.3 },
+      ],
+      cost: [
+        { model: "claude-fable-5-1", inputUsd: 1.2940, outputUsd: 0.2605, totalUsd: 1.5545 },
+        { model: "claude-fable-5", inputUsd: 1.2940, outputUsd: 0.2605, totalUsd: 1.5545 },
+        { model: "claude-opus-5-5", inputUsd: 0.5176, outputUsd: 0.1042, totalUsd: 0.6218 },
+        { model: "claude-opus-5", inputUsd: 0.6470, outputUsd: 0.1303, totalUsd: 0.7773 },
+        { model: "claude-opus-4-8", inputUsd: 0.6470, outputUsd: 0.1303, totalUsd: 0.7773 },
+        { model: "gemini-3-1-pro", inputUsd: 0.2588, outputUsd: 0.0625, totalUsd: 0.3213 },
+      ],
+    };
+
+    const HISTORY = {
+      buckets: Array.from({ length: 24 }, (_, i) => ({
+        startSecs: Math.floor(Date.now() / 1000) - (23 - i) * 3600,
+        requests: [0, 0, 0, 1, 2, 0, 0, 3, 1, 0, 4, 2, 0, 1, 6, 3, 1, 0, 2, 5, 8, 3, 1, 2][i],
+        promptTokens: [0,0,0,120,510,0,0,64000,15,0,64000,980,0,120,128000,640,15,0,120,9870,96000,320,15,64][i],
+        genTokens: [0,0,0,148,320,0,0,1200,16,0,890,240,0,37,4300,120,16,0,37,760,2100,88,16,12][i],
+        meanTps: [0,0,0,60,72,0,0,213,61,0,180,55,0,12,209,64,61,0,12,70,205,44,61,12][i],
+      })),
+      models: [
+        { modelId: "llama4:8b", requests: 31, promptTokens: 812000, genTokens: 15400, meanTps: 201.3, p95Tps: 213.3 },
+        { modelId: "qwen3:14b", requests: 22, promptTokens: 9120, genTokens: 5210, meanTps: 65.2, p95Tps: 72.3 },
+        { modelId: "deepseek-v4-pro", requests: 4, promptTokens: 128, genTokens: 74, meanTps: 12.5, p95Tps: 12.5 },
+      ],
+      totals: { requests: 57, promptTokens: 821248, genTokens: 20684, meanTps: 143.6, meanTtftSec: 1.8 },
+    };
+
+    const SESSIONS = [
+      { id: 7, startedAt: t(42), endedAt: null, requests: 18, promptTokens: 129400, genTokens: 5210 },
+      { id: 6, startedAt: t(300), endedAt: t(120), requests: 31, promptTokens: 812000, genTokens: 15400 },
+      { id: 5, startedAt: t(1440), endedAt: t(1400), requests: 2, promptTokens: 128, genTokens: 74 },
+    ];
+
+    window.__TAURI__ = {
+      core: {
+        invoke: (cmd, args) => {
+          if (cmd === "snapshot") return Promise.resolve(SNAPSHOT);
+          if (cmd === "history") return Promise.resolve(HISTORY);
+          if (cmd === "sessions") return Promise.resolve(SESSIONS);
+          if (cmd === "get_settings") return Promise.resolve({ ollamaUrl: "http://127.0.0.1:11434", proxyListen: "127.0.0.1:11435", launchAtLogin: false, notifyOnFailure: true });
+          if (cmd === "get_paths") return Promise.resolve({ dbFile: "~/Library/Application Support/ollama-monitor/usage.db", logFile: "~/Library/Application Support/ollama-monitor/ollama-monitor-gui.log", configFile: "~/Library/Application Support/ollama-monitor/config.toml" });
+          return Promise.resolve(null);
+        },
+      },
+      event: {
+        listen: (name, handler) => {
+          if (name === "snapshot") setTimeout(() => handler({ payload: SNAPSHOT }), 30);
+          return Promise.resolve(() => {});
+        },
+      },
+    };
+  </script>
+</head>
+<body>
+  <div id="error-banner" class="banner hidden">
+    <span id="error-text"></span>
+    <button id="retry-btn" class="btn">Retry</button>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">Ollama Monitor</span>
+      <span id="header-status" class="chip">…</span>
+      <span id="header-info" class="muted"></span>
+      <span id="paused-chip" class="chip warn hidden">PAUSED</span>
+    </div>
+    <nav class="views" role="tablist">
+      <button class="view-btn active" data-view="dashboard">Dashboard</button>
+      <button class="view-btn" data-view="history">History</button>
+      <button class="view-btn" data-view="models">Models</button>
+      <button class="view-btn" data-view="settings">Settings</button>
+    </nav>
+    <div class="topbar-right">
+      <span id="header-clock" class="muted mono"></span>
+      <button id="pause-btn" class="btn">Pause</button>
+      <button id="reset-btn" class="btn">Reset</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Dashboard -->
+    <section id="view-dashboard" class="view">
+      <div class="dash-grid">
+        <div class="col col-main">
+          <div class="card">
+            <div class="card-head">
+              <span>Live request feed</span>
+              <span id="feed-count" class="muted"></span>
+            </div>
+            <table class="table feed" id="feed-table">
+              <thead>
+                <tr><th>time</th><th>model</th><th class="num">prompt</th><th class="num">gen</th><th class="num">tok/s</th><th class="num">ttft</th><th class="num">total</th><th>stop</th></tr>
+              </thead>
+              <tbody id="feed-body"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span>Per-model (session)</span>
+            </div>
+            <table class="table" id="per-model-table">
+              <thead>
+                <tr><th>model</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th><th class="num">mean tok/s</th><th class="num">p95 tok/s</th><th class="num">mean ttft</th></tr>
+              </thead>
+              <tbody id="per-model-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="col col-side">
+          <div class="card">
+            <div class="card-head"><span>Rolling metrics</span></div>
+            <table class="table compact" id="rolling-table">
+              <thead><tr><th></th><th class="num">1m</th><th class="num">5m</th><th class="num">15m</th><th class="num">session</th></tr></thead>
+              <tbody id="rolling-body"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-head"><span>Hypothetical session cost</span></div>
+            <table class="table compact" id="cost-table">
+              <thead><tr><th>model</th><th class="num">input</th><th class="num">output</th><th class="num">total</th></tr></thead>
+              <tbody id="cost-body"></tbody>
+            </table>
+            <div id="cost-basis" class="muted small"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><span>Hardware</span><span id="hw-gpu-name" class="muted"></span></div>
+            <div id="hardware-body" class="hw"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- History -->
+    <section id="view-history" class="view hidden">
+      <div class="row gap8 v-center">
+        <div class="seg" id="history-range">
+          <button class="seg-btn active" data-range="24h">24 hours</button>
+          <button class="seg-btn" data-range="7d">7 days</button>
+          <button class="seg-btn" data-range="30d">30 days</button>
+        </div>
+        <div class="spacer"></div>
+        <button id="export-btn" class="btn">Export CSV…</button>
+        <button id="history-refresh-btn" class="btn">Refresh</button>
+      </div>
+      <div id="history-totals" class="stat-row"></div>
+      <div class="card">
+        <div class="card-head"><span id="history-chart-title">Requests &amp; tokens</span><span class="muted small">bars: prompt + generated tokens · line: mean tok/s</span></div>
+        <div id="history-chart"></div>
+      </div>
+      <div class="dash-grid">
+        <div class="card">
+          <div class="card-head"><span>Per-model totals</span></div>
+          <table class="table" id="history-models-table">
+            <thead><tr><th>model</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th><th class="num">mean tok/s</th><th class="num">p95 tok/s</th></tr></thead>
+            <tbody id="history-models-body"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <div class="card-head"><span>Recent sessions</span></div>
+          <table class="table" id="sessions-table">
+            <thead><tr><th>#</th><th>started</th><th>ended</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th></tr></thead>
+            <tbody id="sessions-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Models -->
+    <section id="view-models" class="view hidden">
+      <div class="row gap8 v-center">
+        <input id="models-filter" class="input" type="search" placeholder="Filter models…" />
+        <span id="models-count" class="muted"></span>
+      </div>
+      <div class="card">
+        <table class="table" id="models-table">
+          <thead><tr><th></th><th>model</th><th>kind</th><th>format</th><th>quant</th><th class="num">context</th><th class="num">size</th><th class="num">in memory</th><th>expires</th><th>state</th></tr></thead>
+          <tbody id="models-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section id="view-settings" class="view hidden">
+      <div class="card narrow">
+        <div class="card-head"><span>Endpoints</span></div>
+        <label class="field">
+          <span>Upstream Ollama URL</span>
+          <input id="set-ollama-url" class="input mono" type="text" />
+        </label>
+        <label class="field">
+          <span>Proxy listen address (clients point here)</span>
+          <input id="set-proxy-listen" class="input mono" type="text" />
+        </label>
+        <div class="muted small">Changing either endpoint restarts the proxy and opens a new session.</div>
+      </div>
+      <div class="card narrow">
+        <div class="card-head"><span>Behaviour</span></div>
+        <label class="check"><input type="checkbox" id="set-launch" /><span>Launch at login</span></label>
+        <label class="check"><input type="checkbox" id="set-notify" /><span>Notify when a request fails</span></label>
+        <button id="save-settings-btn" class="btn primary">Save settings</button>
+      </div>
+      <div class="card narrow">
+        <div class="card-head"><span>Files</span></div>
+        <div class="paths muted small mono" id="settings-paths"></div>
+        <div class="muted small">The database is shared with the terminal app; the log is the GUI's own.</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

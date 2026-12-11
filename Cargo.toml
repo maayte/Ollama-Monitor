@@ -7,9 +7,23 @@ description = "Terminal dashboard for a local Ollama: a transparent proxy that r
 license = "MIT"
 repository = "https://github.com/Ward-Software-Defined-Systems/Ollama-Monitor"
 
+[workspace]
+members = ["src-tauri"]
+resolver = "3"
+
+[lib]
+name = "ollama_monitor"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ollama-monitor"
 path = "src/main.rs"
+required-features = ["tui"]
+
+[features]
+default = ["tui"]
+# The terminal dashboard. The desktop app builds the library with --no-default-features.
+tui = ["dep:ratatui", "dep:crossterm"]
 
 [dependencies]
 # async runtime
@@ -24,9 +38,9 @@ tokio-stream = "0.1"
 # HTTP client (poller + proxy upstream)
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
 
-# TUI
-ratatui = "0.30"
-crossterm = "0.29"
+# TUI (optional: the desktop app has its own front end)
+ratatui = { version = "0.30", optional = true }
+crossterm = { version = "0.29", optional = true }
 
 # storage
 rusqlite = { version = "0.32", features = ["bundled"] }

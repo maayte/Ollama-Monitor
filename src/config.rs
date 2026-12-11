@@ -33,26 +33,30 @@ struct AppDirs {
 }
 
 pub fn resolve_paths(cli: &Cli) -> Result<Paths> {
-    let dirs = default_dirs()?;
+    let (config_dir, data_dir) = default_dirs()?;
     // The log always lives in the data dir, so create it up front and fail with a labelled
     // error (`init_tracing` and the DB open would create it too). The config dir isn't
     // created: the file is optional.
-    std::fs::create_dir_all(&dirs.data_dir)
-        .with_context(|| format!("create app dir {}", dirs.data_dir.display()))?;
+    std::fs::create_dir_all(&data_dir)
+        .with_context(|| format!("create app dir {}", data_dir.display()))?;
     let config_file = cli
         .config
         .clone()
-        .unwrap_or_else(|| dirs.config_dir.join("config.toml"));
-    let db_file = cli
-        .db
-        .clone()
-        .unwrap_or_else(|| dirs.data_dir.join("usage.db"));
-    let log_file = dirs.data_dir.join("ollama-monitor.log");
+        .unwrap_or_else(|| config_dir.join("config.toml"));
+    let db_file = cli.db.clone().unwrap_or_else(|| data_dir.join("usage.db"));
+    let log_file = data_dir.join("ollama-monitor.log");
     Ok(Paths {
         config_file,
         db_file,
         log_file,
     })
+}
+
+/// Where the app's files live by default: `(config_dir, data_dir)`. Shared by the
+/// terminal and desktop front ends so both see the same database.
+pub fn default_dirs() -> Result<(PathBuf, PathBuf)> {
+    let dirs = default_dirs_impl()?;
+    Ok((dirs.config_dir, dirs.data_dir))
 }
 
 pub fn load_user_config(path: &Path) -> Result<Option<UserConfig>> {
@@ -74,7 +78,7 @@ fn home_dir() -> Result<PathBuf> {
 
 /// macOS: everything under `~/Library/Application Support/ollama-monitor/`.
 #[cfg(target_os = "macos")]
-fn default_dirs() -> Result<AppDirs> {
+fn default_dirs_impl() -> Result<AppDirs> {
     let dir = home_dir()?
         .join("Library")
         .join("Application Support")
@@ -88,7 +92,7 @@ fn default_dirs() -> Result<AppDirs> {
 /// Linux (and other Unix): XDG base directories, `~/.config/ollama-monitor/` for the
 /// config and `~/.local/share/ollama-monitor/` for the database and log.
 #[cfg(not(target_os = "macos"))]
-fn default_dirs() -> Result<AppDirs> {
+fn default_dirs_impl() -> Result<AppDirs> {
     Ok(xdg_dirs(
         &home_dir()?,
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
