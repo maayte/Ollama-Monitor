@@ -28,6 +28,8 @@ pub struct Snapshot {
     pub models: Vec<ModelDto>,
     pub recent_model_id: Option<String>,
     pub feed: Vec<FeedDto>,
+    /// Requests still running, oldest first. Empty while paused, like the feed.
+    pub active: Vec<ActiveDto>,
     pub windows: WindowsDto,
     pub per_model: Vec<ModelStatsDto>,
     pub cost: Vec<CostDto>,
@@ -98,6 +100,22 @@ pub struct FeedDto {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ActiveDto {
+    pub id: u64,
+    pub started_at: String,
+    pub path: String,
+    pub model_id: Option<String>,
+    /// Streamed chunks so far; the UI marks it approximate.
+    pub gen_tokens: u64,
+    pub bytes: u64,
+    /// Wall-clock seconds since the request arrived.
+    pub elapsed_sec: f64,
+    /// Live TTFT: seconds from arrival to the first response byte, once seen.
+    pub first_byte_sec: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowsDto {
     pub one_minute: WindowDto,
     pub five_minute: WindowDto,
@@ -150,6 +168,28 @@ impl Snapshot {
             .collect();
 
         let feed = state.feed.iter().map(FeedDto::from_entry).collect();
+
+        // Paused freezes the dashboard, live rows included: a row appearing or vanishing
+        // under a frozen feed would be noise, not information.
+        let active = if state.paused {
+            Vec::new()
+        } else {
+            state
+                .inflight
+                .snapshot()
+                .into_iter()
+                .map(|r| ActiveDto {
+                    id: r.id,
+                    started_at: r.started_at.to_rfc3339(),
+                    path: r.path,
+                    model_id: r.model_id,
+                    gen_tokens: r.gen_tokens,
+                    bytes: r.bytes,
+                    elapsed_sec: (now - r.started_at).num_milliseconds() as f64 / 1000.0,
+                    first_byte_sec: r.first_byte_sec,
+                })
+                .collect()
+        };
 
         let per_model = windows
             .per_model
@@ -220,6 +260,7 @@ impl Snapshot {
             models,
             recent_model_id: recent.map(str::to_string),
             feed,
+            active,
             windows: WindowsDto {
                 one_minute: WindowDto::from(&windows.one_minute),
                 five_minute: WindowDto::from(&windows.five_minute),

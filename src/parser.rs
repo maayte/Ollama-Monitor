@@ -122,8 +122,13 @@ pub struct Accumulator {
     openai_usage: Option<OpenAiUsage>,
     openai_finish_reason: Option<String>,
     /// Count of SSE chunks with a non-empty `choices` array. Used as a coarse proxy
-    /// for completion tokens when `usage` is absent (cloud-proxy fallback).
+    /// for completion tokens when `usage` is absent (cloud-proxy fallback), and as the
+    /// live in-flight counter.
     openai_delta_count: u64,
+    /// Native streaming: count of non-final NDJSON chunks (≈ one token each) and the
+    /// model name from the first of them.
+    ollama_chunk_count: u64,
+    ollama_model: Option<String>,
     /// Wall-clock TTFT measured at proxy: time from request received to first body byte.
     pub first_byte: Option<std::time::Instant>,
     /// When the proxy first saw the request — used as the wall-clock baseline.
@@ -140,6 +145,8 @@ impl Accumulator {
             openai_usage: None,
             openai_finish_reason: None,
             openai_delta_count: 0,
+            ollama_chunk_count: 0,
+            ollama_model: None,
             first_byte: None,
             started: request_start,
         }
@@ -156,6 +163,24 @@ impl Accumulator {
             Envelope::OllamaStream => self.drain_ndjson(),
             Envelope::OpenAiSse | Envelope::OpenAiSseNoUsage => self.drain_sse(),
             Envelope::OllamaSingle | Envelope::OpenAiSingle => {}
+        }
+    }
+
+    /// Live counters for an in-flight row: streamed chunks so far (≈ generated tokens,
+    /// marked approximate in the UI) and the model name once a chunk names it.
+    pub fn gen_hint(&self) -> u64 {
+        match self.envelope {
+            Envelope::OllamaStream => self.ollama_chunk_count,
+            Envelope::OpenAiSse | Envelope::OpenAiSseNoUsage => self.openai_delta_count,
+            Envelope::OllamaSingle | Envelope::OpenAiSingle => 0,
+        }
+    }
+
+    pub fn model_hint(&self) -> Option<&str> {
+        match self.envelope {
+            Envelope::OllamaStream => self.ollama_model.as_deref(),
+            Envelope::OpenAiSse | Envelope::OpenAiSseNoUsage => self.openai_model.as_deref(),
+            Envelope::OllamaSingle | Envelope::OpenAiSingle => None,
         }
     }
 
@@ -228,6 +253,11 @@ impl Accumulator {
             if let Ok(parsed) = serde_json::from_slice::<OllamaChunk>(&line) {
                 if parsed.done {
                     self.ollama_done = Some(parsed.into_terminal());
+                } else {
+                    self.ollama_chunk_count += 1;
+                    if self.ollama_model.is_none() && !parsed.model.is_empty() {
+                        self.ollama_model = Some(parsed.model.clone());
+                    }
                 }
             } else {
                 debug!(
@@ -492,6 +522,43 @@ mod tests {
             acc.push(chunk);
         }
         acc.finalize()
+    }
+
+    /// The live in-flight counters: native chunks are counted as they stream (the final
+    /// stats line isn't a token), and the model name comes from the first chunk.
+    #[test]
+    fn live_counters_track_a_native_stream() {
+        let body = concat!(
+            r#"{"model":"qwen3:14b","message":{"role":"assistant","content":"Hel"},"done":false}"#,
+            "\n",
+            r#"{"model":"qwen3:14b","message":{"role":"assistant","content":"lo"},"done":false}"#,
+            "\n",
+            r#"{"model":"qwen3:14b","message":{"role":"assistant","content":"!"},"done":false}"#,
+            "\n",
+        );
+        let mut acc = Accumulator::new(Envelope::OllamaStream, std::time::Instant::now());
+        acc.push(body.as_bytes());
+        assert_eq!(acc.gen_hint(), 3);
+        assert_eq!(acc.model_hint(), Some("qwen3:14b"));
+
+        acc.push(
+            b"{\"model\":\"qwen3:14b\",\"done\":true,\"done_reason\":\"stop\",\"eval_count\":3,\"prompt_eval_count\":5}\n",
+        );
+        assert_eq!(acc.gen_hint(), 3, "the final line is stats, not a token");
+        let stats = acc.finalize().expect("final stats parse");
+        assert_eq!(stats.gen_tokens, 3);
+    }
+
+    #[test]
+    fn live_counters_track_openai_frames() {
+        let body = concat!(
+            "data: {\"model\":\"gpt-oss:120b\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"b\"},\"finish_reason\":null}]}\n\n",
+        );
+        let mut acc = Accumulator::new(Envelope::OpenAiSse, std::time::Instant::now());
+        acc.push(body.as_bytes());
+        assert_eq!(acc.gen_hint(), 2);
+        assert_eq!(acc.model_hint(), Some("gpt-oss:120b"));
     }
 
     #[test]

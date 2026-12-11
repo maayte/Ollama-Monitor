@@ -12,6 +12,7 @@ pub mod cli;
 pub mod config;
 pub mod db;
 pub mod hardware;
+pub mod inflight;
 pub mod logging;
 pub mod parser;
 pub mod pricing;

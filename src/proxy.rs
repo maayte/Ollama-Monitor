@@ -37,6 +37,7 @@ use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 use crate::db::{FailedRequest, FailureSource, InferenceRecord};
+use crate::inflight::{ActiveRequestHandle, InFlight};
 use crate::parser::{self, Accumulator, ParsedStats};
 
 #[derive(Clone)]
@@ -46,6 +47,8 @@ struct ProxyState {
     session_id: i64,
     records_tx: mpsc::Sender<InferenceRecord>,
     failures_tx: mpsc::Sender<FailedRequest>,
+    /// Live rows for requests still being forwarded. Kept for the snapshot only.
+    inflight: std::sync::Arc<InFlight>,
 }
 
 /// Claims the proxy's listening socket. `main` calls this before the telemetry prime step
@@ -69,6 +72,7 @@ pub async fn serve(
     session_id: i64,
     records_tx: mpsc::Sender<InferenceRecord>,
     failures_tx: mpsc::Sender<FailedRequest>,
+    inflight: std::sync::Arc<InFlight>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
     let listener = TcpListener::from_std(listener).context("register proxy listener")?;
@@ -87,6 +91,7 @@ pub async fn serve(
         session_id,
         records_tx,
         failures_tx,
+        inflight,
     };
 
     let app = Router::new().fallback(any(handle)).with_state(state);
@@ -115,10 +120,14 @@ pub async fn serve(
 /// 4xx or 5xx, whether Ollama or the proxy itself produced it.
 async fn handle(State(state): State<ProxyState>, req: Request) -> Response {
     let tracked = parser::is_inference_path(req.uri().path()).then(|| req.uri().path().to_owned());
+    // A live row exists only while the request does: every exit path drops the handle.
+    let active = tracked
+        .as_deref()
+        .map(|path| state.inflight.begin(path, Utc::now()));
     // `forward` fills this in from a buffered (OpenAI-compatible) body; native bodies stream
     // through unread.
     let mut model = None;
-    let (response, source) = match forward(&state, req, &mut model).await {
+    let (response, source) = match forward(&state, req, &mut model, active).await {
         Ok(response) => (response, FailureSource::Ollama),
         Err(err) => (err.into_response(), FailureSource::Proxy),
     };
@@ -163,11 +172,14 @@ fn report_failure(
 }
 
 /// Sends one request to Ollama and builds the client's response from Ollama's. Sets `model`
-/// to the request's model once a buffered body has been read.
+/// to the request's model once a buffered body has been read. `active` is the in-flight
+/// row: kept alive until the response body has been fully forwarded (it lives in the tee
+/// task), so the row disappears exactly when the request is done.
 async fn forward(
     state: &ProxyState,
     req: Request,
     model: &mut Option<String>,
+    active: Option<ActiveRequestHandle>,
 ) -> Result<Response, ProxyError> {
     let request_start = std::time::Instant::now();
     let (parts, body) = req.into_parts();
@@ -195,6 +207,9 @@ async fn forward(
         // chunk has choices: []) and turns capture rate from ~0% to ~100%.
         let bytes = read_capped(body, MAX_BUFFERED_BODY).await?;
         let (bytes, request_model) = ensure_openai_include_usage(uri.path(), bytes);
+        if let Some(handle) = &active {
+            handle.set_model(request_model.as_deref());
+        }
         *model = request_model;
         reqwest::Body::from(bytes)
     } else if streamed {
@@ -252,6 +267,7 @@ async fn forward(
             records_tx: state.records_tx.clone(),
             path: uri.path().to_string(),
             request_start,
+            active,
         }),
     );
 
@@ -286,6 +302,9 @@ struct TeeContext {
     records_tx: mpsc::Sender<InferenceRecord>,
     path: String,
     request_start: std::time::Instant,
+    /// The in-flight row for this request; dropping it (when the tee task ends) removes
+    /// the row from the dashboard.
+    active: Option<ActiveRequestHandle>,
 }
 
 /// How long to keep draining upstream for the trailing `usage` frame after the
@@ -313,10 +332,12 @@ where
         let session_id = tee.session_id;
         let path = tee.path;
         let request_start = tee.request_start;
+        let active = tee.active;
 
         tokio::spawn(async move {
             let mut acc = Accumulator::new(envelope, request_start);
             let mut stream = std::pin::pin!(stream);
+            let mut forwarded_bytes: u64 = 0;
 
             enum StreamEnd {
                 UpstreamDone,
@@ -329,6 +350,16 @@ where
                     chunk = stream.next() => match chunk {
                         Some(Ok(bytes)) => {
                             acc.push(&bytes);
+                            if let Some(handle) = &active {
+                                forwarded_bytes += bytes.len() as u64;
+                                handle.progress(
+                                    acc.gen_hint(),
+                                    forwarded_bytes,
+                                    acc.first_byte
+                                        .map(|t| t.duration_since(request_start).as_secs_f64()),
+                                );
+                                handle.set_model(acc.model_hint());
+                            }
                             if client_tx.send(bytes).await.is_err() {
                                 break StreamEnd::ClientGone;
                             }
@@ -689,6 +720,7 @@ mod tests {
             records_tx,
             path: "/v1/chat/completions".to_string(),
             request_start: std::time::Instant::now(),
+            active: None,
         }
     }
 
@@ -815,6 +847,7 @@ mod tests {
         url: String,
         records_rx: mpsc::Receiver<InferenceRecord>,
         failures_rx: mpsc::Receiver<FailedRequest>,
+        inflight: std::sync::Arc<InFlight>,
         _shutdown_tx: watch::Sender<bool>,
     }
 
@@ -823,6 +856,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (records_tx, records_rx) = mpsc::channel(4);
         let (failures_tx, failures_rx) = mpsc::channel(4);
+        let inflight = std::sync::Arc::new(InFlight::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         tokio::spawn(serve(
             listener,
@@ -830,12 +864,14 @@ mod tests {
             7,
             records_tx,
             failures_tx,
+            inflight.clone(),
             shutdown_rx,
         ));
         TestProxy {
             url,
             records_rx,
             failures_rx,
+            inflight,
             _shutdown_tx: shutdown_tx,
         }
     }
@@ -887,6 +923,84 @@ mod tests {
             proxy.failures_rx.try_recv().is_err(),
             "a 200 was reported as failed"
         );
+    }
+
+    /// The dashboard's live row: present while the proxy is carrying the request, gone
+    /// once the body has been forwarded, with the model and first-byte time filled in.
+    #[tokio::test]
+    async fn in_flight_row_appears_while_streaming_and_clears_after() {
+        // A two-chunk native stream with a pause in between, so the client can look at the
+        // dashboard while the request is genuinely still running.
+        let mock = Router::new().route(
+            "/api/chat",
+            axum::routing::post(|| async {
+                let stream = futures_util::stream::unfold(0u8, |step| async move {
+                    match step {
+                        0 => Some((
+                            Ok::<Bytes, Infallible>(Bytes::from_static(
+                                b"{\"model\":\"qwen3:14b\",\"message\":{\"content\":\"he\"},\"done\":false}\n",
+                            )),
+                            1,
+                        )),
+                        1 => {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            Some((
+                                Ok(Bytes::from_static(
+                                    b"{\"model\":\"qwen3:14b\",\"done\":true,\"done_reason\":\"stop\",\"eval_count\":1,\"prompt_eval_count\":5}\n",
+                                )),
+                                2,
+                            ))
+                        }
+                        _ => None,
+                    }
+                });
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
+                    Body::from_stream(stream),
+                )
+            }),
+        );
+        let mut proxy = spawn_proxy(mock).await;
+
+        let resp = reqwest::Client::new()
+            .post(format!("{}/api/chat", proxy.url))
+            .body(r#"{"model":"qwen3:14b","messages":[{"role":"user","content":"hi"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        let mut data = resp.bytes_stream();
+        let first = data.next().await.unwrap().unwrap();
+        assert!(!first.is_empty());
+
+        let rows = proxy.inflight.snapshot();
+        assert_eq!(rows.len(), 1, "the running request should be listed");
+        assert_eq!(rows[0].path, "/api/chat");
+        assert_eq!(
+            rows[0].model_id.as_deref(),
+            Some("qwen3:14b"),
+            "the first NDJSON chunk names the model"
+        );
+        assert!(
+            rows[0].first_byte_sec.is_some(),
+            "the first forwarded byte is the live TTFT"
+        );
+        assert!(rows[0].bytes > 0);
+
+        while let Some(chunk) = data.next().await {
+            chunk.unwrap();
+        }
+        drop(data);
+
+        let mut cleared = false;
+        for _ in 0..200 {
+            if proxy.inflight.snapshot().is_empty() {
+                cleared = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(cleared, "the live row must clear when the body ends");
+        assert_eq!(proxy.records_rx.recv().await.unwrap().model_id, "qwen3:14b");
     }
 
     /// A 4xx or 5xx on an inference path passes through unchanged, is reported (with the

@@ -20,6 +20,7 @@ use crate::aggregate::Aggregator;
 use crate::api::{ModelInfo, ModelsSnapshot};
 use crate::db::{DbHandle, FailedRequest, InferenceRecord, LifetimeTotals};
 use crate::hardware::{self, HardwareSnapshot, TelemetryMode};
+use crate::inflight::InFlight;
 use crate::pricing::PricingTable;
 
 /// How many rows the live feed keeps. The TUI shows as many as fit; the desktop app
@@ -79,6 +80,9 @@ pub struct MonitorState {
     pub server_error: Option<String>,
     pub last_inference_model_id: Option<String>,
     pub paused: bool,
+    /// Inference requests the proxy is carrying right now. Fed by the proxy, read by the
+    /// snapshot; not part of the persisted history.
+    pub inflight: Arc<InFlight>,
     pub lifetime: LifetimeTotals,
     pub hardware: HardwareSnapshot,
     pub now: DateTime<Utc>,
@@ -105,6 +109,7 @@ impl MonitorState {
             server_error: None,
             last_inference_model_id: None,
             paused: false,
+            inflight: Arc::new(InFlight::new()),
             lifetime: LifetimeTotals::default(),
             hardware: HardwareSnapshot::default(),
             now: Utc::now(),
@@ -300,12 +305,18 @@ pub fn start(opts: ServiceOptions) -> ServiceHandle {
     let mut workers = Vec::new();
 
     // proxy
+    let inflight = state
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .inflight
+        .clone();
     let serve = crate::proxy::serve(
         opts.listener,
         opts.ollama_url.clone(),
         opts.session_id,
         records_tx.clone(),
         failures_tx,
+        inflight,
         opts.shutdown_rx.clone(),
     );
     workers.push(tokio::spawn(async move {

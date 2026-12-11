@@ -125,6 +125,17 @@ main { padding: 14px; max-width: 1400px; margin: 0 auto; }
 
 tr.failed-row td { color: var(--bad); font-weight: 500; background: color-mix(in srgb, var(--bad) 8%, transparent); }
 td .approx { color: var(--warn); margin-left: 2px; }
+
+/* a request the proxy is still carrying: accent tint, pulsing dot, no hover lift */
+tr.active-row td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+tr.active-row td.streaming { color: var(--accent); font-weight: 500; }
+tr.active-row .dot {
+  display: inline-block; width: 6px; height: 6px; margin-right: 6px;
+  border-radius: 50%; background: var(--accent); vertical-align: 1px;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { tr.active-row .dot { animation: none; } }
 .recent-mark { color: var(--accent); font-weight: 700; margin-right: 4px; }
 
 .state-loaded { color: var(--ok); }

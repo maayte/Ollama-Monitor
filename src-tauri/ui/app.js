@@ -114,12 +114,37 @@ function renderDashboard() {
 
 function renderFeed(s) {
   const body = $("#feed-body");
-  $("#feed-count").textContent = s.feed.length ? `${s.feed.length} rows` : "";
-  if (!s.feed.length) {
+  const active = s.active ?? [];
+  const parts = [];
+  if (active.length) parts.push(`${s.feed.length} rows · ${active.length} in flight`);
+  else if (s.feed.length) parts.push(`${s.feed.length} rows`);
+  $("#feed-count").textContent = parts.join("");
+
+  if (!s.feed.length && !active.length) {
     body.innerHTML = `<tr><td colspan="8" class="muted">No requests yet — point a client at ${esc(s.proxyListen)}</td></tr>`;
     return;
   }
-  body.innerHTML = s.feed.map((r) => {
+
+  // Rows for requests still running, above the completed ones. Tokens are a streamed-chunk
+  // count while in flight; live tok/s is measured from the first byte, so it excludes the
+  // prefill the way a completed record's does.
+  const live = active.map((r) => {
+    const ttft = r.firstByteSec == null ? "…" : fmtTtft(r.firstByteSec);
+    const decodeSecs = r.firstByteSec == null ? 0 : r.elapsedSec - r.firstByteSec;
+    const tps = decodeSecs > 0.2 && r.genTokens > 1 ? `<span class="approx">~</span>${fmtTps(r.genTokens / decodeSecs)}` : "—";
+    return `<tr class="active-row" title="${esc(r.path)} — still streaming">
+      <td class="mono">${fmtTime(r.startedAt)}</td>
+      <td title="${esc(r.modelId ?? "")}">${esc(r.modelId ?? "?")}</td>
+      <td class="num">—</td>
+      <td class="num"><span class="approx">~</span>${fmtTok(r.genTokens)}</td>
+      <td class="num">${tps}</td>
+      <td class="num">${ttft}</td>
+      <td class="num">${r.elapsedSec.toFixed(1)}s<span class="approx">…</span></td>
+      <td class="streaming"><span class="dot"></span>streaming</td>
+    </tr>`;
+  });
+
+  const rows = s.feed.map((r) => {
     if (r.kind === "failed") {
       return `<tr class="failed-row" title="${esc(r.path ?? "")}">
         <td class="mono">${fmtTime(r.at)}</td>
@@ -140,8 +165,8 @@ function renderFeed(s) {
       <td>${esc(r.stopReason)}</td>
     </tr>`;
   }).join("");
+  body.innerHTML = live.join("") + rows;
 }
-
 function renderRolling(s) {
   const w = s.windows;
   const rows = [

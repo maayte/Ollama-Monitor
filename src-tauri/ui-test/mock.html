@@ -46,6 +46,11 @@
         { at: t(3), kind: "failed", modelId: "deepseek-v4-pro:cloud", promptTokens: 0, genTokens: 0, tokensPerSec: 0, ttftSec: 0, totalTimeSec: 0, stopReason: "proxy (HTTP 502)", approx: false, status: 502, source: "proxy", path: "/v1/chat/completions" },
         rec("qwen3:14b", 15, 148, 61.1, 0.17, 2.5, 4, 0),
       ],
+      // Two requests still running: one decoding, one still in prefill (no first byte yet).
+      active: [
+        { id: 41, startedAt: t(0, 2), path: "/api/chat", modelId: "qwen3:14b", genTokens: 214, bytes: 12044, elapsedSec: 11.8, firstByteSec: 2.4 },
+        { id: 42, startedAt: t(0, 1), path: "/v1/chat/completions", modelId: "llama4:8b", genTokens: 0, bytes: 0, elapsedSec: 2.1, firstByteSec: null },
+      ],
       windows: {
         oneMinute: { requestCount: 2, promptTokens: 79, genTokens: 53, meanTps: 61.2, p95Tps: 72.3, meanTtftSec: 4.3 },
         fiveMinute: { requestCount: 5, promptTokens: 64119, genTokens: 1401, meanTps: 96.4, p95Tps: 213.3, meanTtftSec: 2.3 },
