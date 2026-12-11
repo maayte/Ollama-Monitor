@@ -40,7 +40,7 @@ shutdown: watch<bool> reaches every task; q / Ctrl-C / SIGINT / SIGTERM set it
 | `src/cli.rs` | The clap CLI definition, shared by the binary and tests |
 | `src/main.rs` | Terminal front end: startup order, signal handling (SIGINT, SIGTERM, SIGHUP), TUI vs headless, the headless printer |
 | `src/service.rs` | The shared core: `MonitorState` (feed, aggregator, models, hardware, lifetime), `start()` wiring every task, the persistence loop, `ServiceView` for front ends to read state and send commands |
-| `src/snapshot.rs` | The desktop app's wire format: a flat `camelCase` snapshot of `MonitorState` plus rolling windows, per-model breakdown and cost |
+| `src/snapshot.rs` | The desktop app's wire format: a flat `camelCase` snapshot of `MonitorState` plus rolling windows, the per-model breakdown and the in-flight rows |
 | `src/logging.rs` | `tracing` setup shared by both front ends; fails with a labelled error instead of a panic when the data directory isn't writable |
 | `src/proxy.rs` | `bind` (fail-fast listener) and `serve` (an axum fallback handler that forwards every path via reqwest); the OpenAI `include_usage` rewrite; the per-request driver task that tees tracked responses into the parser and emits `InferenceRecord`s; `report_failure`, which turns a 4xx / 5xx on a tracked path into a `FailedRequest` |
 | `src/parser.rs` | `is_inference_path` (the tracked paths); `classify` picks an envelope from path + content type; `Accumulator` drains NDJSON / SSE frames as they arrive and `finalize()`s into `ParsedStats`; `ParsedStats::is_load_or_unload` |

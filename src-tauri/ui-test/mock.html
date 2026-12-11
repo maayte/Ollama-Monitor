@@ -62,14 +62,6 @@
         { modelId: "llama4:8b", requestCount: 5, promptTokens: 64119, genTokens: 732, meanTps: 213.3, p95Tps: 213.3, meanTtftSec: 0.5 },
         { modelId: "deepseek-v4-pro", requestCount: 2, promptTokens: 64, genTokens: 37, meanTps: 12.5, p95Tps: 12.5, meanTtftSec: 0.3 },
       ],
-      cost: [
-        { model: "claude-fable-5-1", inputUsd: 1.2940, outputUsd: 0.2605, totalUsd: 1.5545 },
-        { model: "claude-fable-5", inputUsd: 1.2940, outputUsd: 0.2605, totalUsd: 1.5545 },
-        { model: "claude-opus-5-5", inputUsd: 0.5176, outputUsd: 0.1042, totalUsd: 0.6218 },
-        { model: "claude-opus-5", inputUsd: 0.6470, outputUsd: 0.1303, totalUsd: 0.7773 },
-        { model: "claude-opus-4-8", inputUsd: 0.6470, outputUsd: 0.1303, totalUsd: 0.7773 },
-        { model: "gemini-3-1-pro", inputUsd: 0.2588, outputUsd: 0.0625, totalUsd: 0.3213 },
-      ],
     };
 
     const HISTORY = {
@@ -177,14 +169,6 @@
               <thead><tr><th></th><th class="num">1m</th><th class="num">5m</th><th class="num">15m</th><th class="num">session</th></tr></thead>
               <tbody id="rolling-body"></tbody>
             </table>
-          </div>
-          <div class="card">
-            <div class="card-head"><span>Hypothetical session cost</span></div>
-            <table class="table compact" id="cost-table">
-              <thead><tr><th>model</th><th class="num">input</th><th class="num">output</th><th class="num">total</th></tr></thead>
-              <tbody id="cost-body"></tbody>
-            </table>
-            <div id="cost-basis" class="muted small"></div>
           </div>
           <div class="card">
             <div class="card-head"><span>Hardware</span><span id="hw-gpu-name" class="muted"></span></div>

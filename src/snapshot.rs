@@ -1,6 +1,6 @@
 //! The desktop app's wire format: a flat, `camelCase` snapshot of [`MonitorState`] plus the
-//! derived views (rolling windows, hypothetical cost, per-model breakdown) both panels
-//! need. Keeping it here means the GUI never re-implements the arithmetic.
+//! derived views (rolling windows, per-model breakdown) both panels need. Keeping it here
+//! means the GUI never re-implements the arithmetic.
 
 use serde::Serialize;
 
@@ -8,7 +8,6 @@ use crate::aggregate::WindowStats;
 use crate::api::ModelInfo;
 use crate::db::{FailureSource, LifetimeTotals};
 use crate::hardware::HardwareSnapshot;
-use crate::pricing::{FRONTIER_MODELS, hypothetical_cost};
 use crate::service::{FeedEntry, MonitorState};
 
 #[derive(Debug, Serialize)]
@@ -32,7 +31,6 @@ pub struct Snapshot {
     pub active: Vec<ActiveDto>,
     pub windows: WindowsDto,
     pub per_model: Vec<ModelStatsDto>,
-    pub cost: Vec<CostDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,15 +144,6 @@ pub struct ModelStatsDto {
     pub mean_ttft_sec: f64,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CostDto {
-    pub model: &'static str,
-    pub input_usd: f64,
-    pub output_usd: f64,
-    pub total_usd: f64,
-}
-
 impl Snapshot {
     pub fn capture(state: &MonitorState, now: chrono::DateTime<chrono::Utc>) -> Self {
         let windows = state.aggregator.snapshot(now);
@@ -205,24 +194,6 @@ impl Snapshot {
             })
             .collect();
 
-        let cost = FRONTIER_MODELS
-            .iter()
-            .filter_map(|key| {
-                let price = state.pricing.get(key)?;
-                let c = hypothetical_cost(
-                    windows.session.prompt_tokens,
-                    windows.session.gen_tokens,
-                    &price,
-                );
-                Some(CostDto {
-                    model: key,
-                    input_usd: c.input_usd,
-                    output_usd: c.output_usd,
-                    total_usd: c.total_usd,
-                })
-            })
-            .collect();
-
         Self {
             session_id: state.session_id,
             session_started_at: state.session_started_at.to_rfc3339(),
@@ -268,7 +239,6 @@ impl Snapshot {
                 session: WindowDto::from(&windows.session),
             },
             per_model,
-            cost,
         }
     }
 }

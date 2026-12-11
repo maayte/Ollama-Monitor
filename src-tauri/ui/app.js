@@ -35,13 +35,6 @@ function fmtTok(n) {
   return String(n);
 }
 
-function fmtMoney(usd) {
-  if (!isFinite(usd)) return "—";
-  if (usd >= 1000) return "$" + usd.toFixed(0);
-  if (usd >= 100) return "$" + usd.toFixed(2);
-  return "$" + usd.toFixed(4);
-}
-
 function fmtTime(iso) {
   const d = new Date(iso);
   return d.toLocaleTimeString([], { hour12: false });
@@ -107,7 +100,6 @@ function renderDashboard() {
   const s = current;
   renderFeed(s);
   renderRolling(s);
-  renderCost(s);
   renderHardware(s);
   renderPerModel(s);
 }
@@ -181,15 +173,6 @@ function renderRolling(s) {
   $("#rolling-body").innerHTML = rows.map(([label, get]) =>
     `<tr><td class="muted">${label}</td>${cols.map((c) => `<td class="num">${get(c)}</td>`).join("")}</tr>`
   ).join("");
-}
-
-function renderCost(s) {
-  const body = $("#cost-body");
-  body.innerHTML = s.cost.map((c) =>
-    `<tr><td>${esc(c.model)}</td><td class="num">${fmtMoney(c.inputUsd)}</td><td class="num">${fmtMoney(c.outputUsd)}</td><td class="num">${fmtMoney(c.totalUsd)}</td></tr>`
-  ).join("");
-  const w = s.windows.session;
-  $("#cost-basis").textContent = `(prompt=${w.promptTokens} tok / gen=${w.genTokens} tok)`;
 }
 
 function renderHardware(s) {
