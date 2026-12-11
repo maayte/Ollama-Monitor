@@ -137,28 +137,19 @@
     <section id="view-dashboard" class="view">
       <div class="dash-grid">
         <div class="col col-main">
-          <div class="card">
+          <div class="card grow">
             <div class="card-head">
               <span>Live request feed</span>
               <span id="feed-count" class="muted"></span>
             </div>
-            <table class="table feed" id="feed-table">
-              <thead>
-                <tr><th>time</th><th>model</th><th class="num">prompt</th><th class="num">gen</th><th class="num">tok/s</th><th class="num">ttft</th><th class="num">total</th><th>stop</th></tr>
-              </thead>
-              <tbody id="feed-body"></tbody>
-            </table>
-          </div>
-          <div class="card">
-            <div class="card-head">
-              <span>Per-model (session)</span>
+            <div class="scroll">
+              <table class="table feed" id="feed-table">
+                <thead>
+                  <tr><th>time</th><th>model</th><th class="num">prompt</th><th class="num">gen</th><th class="num">tok/s</th><th class="num">ttft</th><th class="num">total</th><th>stop</th></tr>
+                </thead>
+                <tbody id="feed-body"></tbody>
+              </table>
             </div>
-            <table class="table" id="per-model-table">
-              <thead>
-                <tr><th>model</th><th class="num">requests</th><th class="num">prompt tok</th><th class="num">gen tok</th><th class="num">mean tok/s</th><th class="num">p95 tok/s</th><th class="num">mean ttft</th></tr>
-              </thead>
-              <tbody id="per-model-body"></tbody>
-            </table>
           </div>
         </div>
 
@@ -173,6 +164,19 @@
           <div class="card">
             <div class="card-head"><span>Hardware</span><span id="hw-gpu-name" class="muted"></span></div>
             <div id="hardware-body" class="hw"></div>
+          </div>
+          <div class="card grow">
+            <div class="card-head">
+              <span>Per-model (session)</span>
+            </div>
+            <div class="scroll">
+              <table class="table compact per-model" id="per-model-table">
+                <thead>
+                  <tr><th>model</th><th class="num" title="requests">req</th><th class="num" title="prompt tokens">prompt</th><th class="num" title="generated tokens">gen</th><th class="num" title="mean tokens per second">tok/s</th><th class="num" title="95th-percentile tokens per second">p95</th><th class="num" title="mean time to first token">ttft</th></tr>
+                </thead>
+                <tbody id="per-model-body"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

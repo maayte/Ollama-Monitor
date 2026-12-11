@@ -39,6 +39,10 @@ body {
   background: var(--bg);
   color: var(--text);
   user-select: none;
+  /* Column layout so the dashboard can fill the window instead of the page scrolling. */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .mono, .num { font-variant-numeric: tabular-nums; font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 12px; }
 .muted { color: var(--muted); }
@@ -53,8 +57,14 @@ body {
   border-bottom: 1px solid var(--card-border);
   background: var(--card);
   position: sticky; top: 0; z-index: 5;
+  flex-wrap: nowrap; white-space: nowrap;
 }
 .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* The status text is the only part allowed to shrink, so the bar stays one line at the
+   window's 1000 px floor. */
+#header-info { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand-name { flex: 0 0 auto; }
+.chip, .views, .topbar-right { flex: 0 0 auto; }
 .brand-name { font-weight: 700; font-size: 14px; }
 .views { display: flex; gap: 2px; background: var(--bar-track); border-radius: 7px; padding: 2px; }
 .view-btn {
@@ -83,7 +93,7 @@ body {
   border-radius: 6px; padding: 5px 8px; font-size: 12px; width: 260px;
 }
 
-main { padding: 14px; max-width: 1400px; margin: 0 auto; }
+main { padding: 14px; max-width: 1400px; width: 100%; margin: 0 auto; flex: 1 1 auto; min-height: 0; overflow: auto; }
 
 .banner {
   display: flex; align-items: center; gap: 12px;
@@ -93,8 +103,34 @@ main { padding: 14px; max-width: 1400px; margin: 0 auto; }
 }
 
 /* layout */
-.dash-grid { display: grid; grid-template-columns: 1.6fr 1fr; gap: 14px; align-items: start; }
-.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.dash-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; align-items: stretch; height: 100%; }
+.col { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow: auto; }
+/* The two list cards share the leftover height, so both columns end on the same line and
+   the page never scrolls on the dashboard; the tables scroll inside their cards. */
+#view-dashboard { height: 100%; }
+.card.grow { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.card > .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.card.grow > .card-head { flex: 0 0 auto; }
+
+/* Short windows: drop the fill behaviour (cards keep their natural height and the page
+   scrolls) but keep both columns. */
+@media (max-height: 760px) {
+  #view-dashboard { height: auto; }
+  .dash-grid { height: auto; align-items: start; }
+  .col { overflow: visible; }
+  .card.grow { flex: 0 0 auto; }
+  .card > .scroll { max-height: 46vh; }
+}
+
+/* Narrow windows (the app's floor is 1000 px): one column, page scrolls, and the feed
+   keeps a bounded height and scrolls inside its card. */
+@media (max-width: 1120px) {
+  #view-dashboard { height: auto; }
+  .dash-grid { grid-template-columns: 1fr; height: auto; align-items: start; }
+  .col { overflow: visible; }
+  .card.grow { flex: 0 0 auto; }
+  .card > .scroll { max-height: 46vh; }
+}
 .row { display: flex; align-items: center; }
 .gap8 { gap: 8px; }
 .v-center { vertical-align: middle; }
