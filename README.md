@@ -10,7 +10,7 @@ A dashboard for [Ollama](https://ollama.com) on macOS and Linux, as a terminal U
 - **Models**: every installed model, local and `:cloud`, with its type, format, quantization, context length and state, sorted loaded, then cloud, then not-loaded. The panel has room for three rows, so on a machine with many models the loaded ones come first. `▸` marks the model the last request went to.
 - **Rolling metrics**: requests, tokens, mean and p95 tokens per second, and mean time to first token over the last 1, 5 and 15 minutes and the whole session.
 - **Hypothetical cost**: your session's token counts priced at list rates for Claude Fable 5.1, Fable 5, Opus 5.5, Opus 5, Opus 4.8 and Gemini 3.1 Pro.
-- **Hardware**: system CPU and memory, CPU and memory of Ollama's processes (the app, the server and its model runners), and GPU telemetry: GPU active residency and Neural Engine power on macOS, GPU utilization and VRAM in use on Linux with an NVIDIA GPU.
+- **Hardware**: system CPU and memory, CPU and memory of Ollama's processes (the app, the server and its model runners), and GPU telemetry: GPU residency, GPU/CPU/chip power and temperatures on macOS (unprivileged with `macmon`, see below), GPU utilization and VRAM in use on Linux with an NVIDIA GPU.
 - **History**: lifetime request and token totals across sessions, kept in a local SQLite database along with every failed request's status.
 - **Desktop app (macOS)**: the same dashboard in a native window — live feed, rolling metrics, cost, hardware and a per-model breakdown — plus a **History view** over everything the database has stored (daily/weekly charts, per-model totals, session list, CSV export), a menu-bar item with live tok/s, pause/reset from the tray, settings (endpoints, launch at login, failure notifications) and native notifications for failed requests. It runs without sudo: with [`macmon`](https://github.com/vladkens/macmon) installed it shows GPU residency, GPU/CPU/chip power, temperatures and the Neural Engine from macmon; otherwise GPU utilisation and GPU memory come from IOKit and the ANE figure is `n/a`.
 
@@ -36,7 +36,7 @@ It also polls Ollama's `/api/version`, `/api/tags` and `/api/ps` every 2 seconds
 ## Requirements
 
 - macOS or Linux (developed on Ubuntu x86_64).
-  - macOS: Apple Silicon is recommended, and sudo is needed for the GPU and Neural Engine figures, which come from `powermetrics`.
+  - macOS: Apple Silicon is recommended. With [`macmon`](https://github.com/vladkens/macmon) installed the GPU figures need no sudo; without it the terminal app asks for sudo (`powermetrics`) and the desktop app falls back to IOKit.
   - Linux: the GPU figures come from `nvidia-smi`, so they need the NVIDIA driver; with other GPUs they show `n/a`. Building needs a C compiler (`sudo apt install build-essential` on Ubuntu) for the bundled SQLite.
 - Ollama running (the desktop app, `ollama serve` or the Linux systemd service), by default on port 11434.
 - Rust 1.94 or newer, to build.
